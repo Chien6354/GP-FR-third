@@ -25,7 +25,11 @@ from sklearn.ensemble import RandomForestClassifier
 from sklearn.ensemble import ExtraTreesClassifier
 from sklearn.linear_model import LogisticRegression
 from sklearn import preprocessing
-from gp_fitness import evaluate_features_5fold
+from difficulty_sampling import sample_balanced_indices
+from gp_fitness import (
+    evaluate_features_5fold,
+    fit_ensemble_member_scores,
+)
 import saveFile
 import pickle
 import sys
@@ -222,7 +226,7 @@ def make_reuse():
     return random.randint(0, 1)
 # print(x_train.shape, y_train.shape, x_test.shape, y_test.shape)
 # parameters:
-population = 10
+population = 100
 generation = opt.generations
 cxProb = 0.8
 mutProb = 0.19
@@ -404,7 +408,7 @@ def GPMain(pkl_file,randomSeeds):
     try:
         with open(pkl_file, "rb") as cp_file:
             checkpoint_data = pickle.load(cp_file)
-            if checkpoint_data.get('checkpoint_version') != 2:
+            if checkpoint_data.get('checkpoint_version') != 3:
                 raise ValueError("Unsupported checkpoint format")
             print("已读取")
             pop = checkpoint_data['population']
@@ -421,13 +425,13 @@ def GPMain(pkl_file,randomSeeds):
         start_gen = 1
     # print('the size of population', len(pop))
     if hof is None:
-        hof = tools.HallOfFame(10)
+        hof = tools.HallOfFame(100)
     num_processes = 1
     # pop, log, best_ind_gen = evalGP.eaSimple(pop, toolbox, cxProb, mutProb, elitismProb, generation,
     #                                          stats=mstats, halloffame=hof, verbose=True)
     with multiprocessing.Pool(processes=num_processes) as pool:
         toolbox.register("map", pool.map)
-        pop,  best_ind_gen = evalGP.eaSimple(pop, toolbox, cxProb, mutProb, elitismProb, generation,start_gen,pkl_file,
+        pop, best_ind_gen, difficulty_table = evalGP.eaSimple(pop, toolbox, cxProb, mutProb, elitismProb, generation,start_gen,pkl_file,
                                                   halloffame=hof, verbose=True,
                                                   sample_labels=y_train,
                                                   random_seed=randomSeeds,
@@ -435,10 +439,10 @@ def GPMain(pkl_file,randomSeeds):
                                                   sampling_rng_state=sampling_rng_state)
         pool.close()
         pool.join()
-    return pop, hof
+    return pop, hof, difficulty_table
 
 
-def evalTest(toolbox, individual, trainData, trainLabel, test, testL):
+def evalTestLegacy(toolbox, individual, trainData, trainLabel, test, testL):
     func = toolbox.compile(expr=individual)
     classifier_idx=individual[len(individual)-1].value
     train_tf = []
@@ -517,16 +521,128 @@ def evalTest(toolbox, individual, trainData, trainLabel, test, testL):
     return final_predictions, final_report, top1_accuracy, top5_accuracy, accuracy_group1, accuracy_group2, accuracy_group3, mean_accuracy_by_class, macro_f1
 
 
+def extract_individual_features(func, data, indices):
+    features = []
+    if Is_RGB:
+        for index in indices:
+            features.append(numpy.asarray(func(
+                data[index][0, :, :],
+                data[index][1, :, :],
+                data[index][2, :, :],
+            )[0]))
+    else:
+        for index in indices:
+            features.append(numpy.asarray(func(data[index][:, :])[0]))
+    return numpy.asarray(features)
+
+
+def evalTestEnsemble(
+    toolbox,
+    individuals,
+    trainData,
+    trainLabel,
+    test,
+    testL,
+    difficulty_table,
+    random_seed,
+):
+    classes = numpy.unique(numpy.concatenate((trainLabel, testL)))
+    class_to_column = {class_label: column for column, class_label in enumerate(classes)}
+    ensemble_scores = numpy.zeros((len(testL), len(classes)), dtype=float)
+    sampling_rng = numpy.random.default_rng(random_seed + 1_000_003)
+    valid_ensemble_size = 0
+
+    for ensemble_index, individual in enumerate(individuals[:100]):
+        try:
+            sample_indices = sample_balanced_indices(
+                trainLabel,
+                sampling_rng,
+                difficulty_table=difficulty_table,
+            )
+            sample_labels = trainLabel[sample_indices]
+            func = toolbox.compile(expr=individual)
+            classifier_idx = individual[len(individual) - 1].value
+            train_features = extract_individual_features(
+                func, trainData, sample_indices
+            )
+            test_features = extract_individual_features(
+                func, test, range(len(testL))
+            )
+
+            classifier_seed = int(sampling_rng.integers(0, 2**31 - 1))
+            model_scores, model_classes = fit_ensemble_member_scores(
+                train_features,
+                sample_labels,
+                test_features,
+                classifier_idx,
+                classifier_seed,
+            )
+            for local_column, class_label in enumerate(model_classes):
+                ensemble_scores[:, class_to_column[class_label]] += model_scores[:, local_column]
+            valid_ensemble_size += 1
+        except Exception as exc:
+            print(f"Ensemble individual {ensemble_index + 1} failed: {exc}")
+
+    if valid_ensemble_size == 0:
+        raise RuntimeError("No Hall-of-Fame individual produced a valid ensemble model")
+
+    ensemble_scores /= valid_ensemble_size
+    final_predictions = classes[numpy.argmax(ensemble_scores, axis=1)]
+    top1_accuracy = numpy.mean(final_predictions == testL)
+    top_k = min(5, len(classes))
+    top_indices = numpy.argsort(ensemble_scores, axis=1)[:, -top_k:]
+    top_labels = classes[top_indices]
+    top5_accuracy = numpy.mean(numpy.any(top_labels == testL[:, None], axis=1))
+    final_report = classification_report(testL, final_predictions)
+
+    def calculate_group_accuracy(group_indices):
+        mask = numpy.isin(testL, group_indices)
+        return accuracy_score(testL[mask], final_predictions[mask])
+
+    accuracy_group1 = calculate_group_accuracy([0, 1, 2, 3])
+    accuracy_group2 = calculate_group_accuracy([4, 5, 6])
+    accuracy_group3 = calculate_group_accuracy([7, 8, 9])
+    macro_f1 = f1_score(testL, final_predictions, average='macro')
+    per_class_accs = [
+        numpy.mean(final_predictions[testL == class_label] == class_label)
+        for class_label in classes
+    ]
+    mean_accuracy_by_class = round(100 * numpy.mean(per_class_accs), 2)
+    return (
+        final_predictions,
+        final_report,
+        round(top1_accuracy * 100, 2),
+        round(top5_accuracy * 100, 2),
+        round(accuracy_group1 * 100, 2),
+        round(accuracy_group2 * 100, 2),
+        round(accuracy_group3 * 100, 2),
+        mean_accuracy_by_class,
+        round(macro_f1 * 100, 2),
+        valid_ensemble_size,
+    )
+
+
 
 
 if __name__ == "__main__":
     sys.stdout = Logger(opt.log_file, sys.stdout)
     beginTime = time.perf_counter()
-    pop, hof = GPMain(opt.pkl_file,opt.randomSeeds)
+    pop, hof, difficulty_table = GPMain(opt.pkl_file,opt.randomSeeds)
     endTime = time.perf_counter()
     trainTime = endTime - beginTime
 
-    final_predictions, final_report, top1_accuracy, top5_accuracy, accuracy_group1, accuracy_group2, accuracy_group3, Macro_Recall, macro_f1 = evalTest(toolbox, hof[0], x_train, y_train, x_test, y_test)
+    print(f'HistoricalHallOfFameSize: {len(hof)}')
+    print('FinalSamplingMode: final_generation_difficulty_tournament')
+    final_predictions, final_report, top1_accuracy, top5_accuracy, accuracy_group1, accuracy_group2, accuracy_group3, Macro_Recall, macro_f1, ensemble_size = evalTestEnsemble(
+        toolbox,
+        list(hof),
+        x_train,
+        y_train,
+        x_test,
+        y_test,
+        difficulty_table,
+        opt.randomSeeds,
+    )
     testTime = time.perf_counter() - endTime
     #saveFile.saveAllResults(randomSeeds, dataSetName, hof, trainTime, log)
 
@@ -538,6 +654,7 @@ if __name__ == "__main__":
     print(f'accuracy_group3: {accuracy_group3:.2f}')
     print(f'Macro_Recall: {Macro_Recall:.2f}')
     print(f'macro_f1: {macro_f1:.2f}')
+    print(f'EnsembleSize: {ensemble_size}')
     print('trainTime:', trainTime)
     print('testTime:', testTime)
     print('End')

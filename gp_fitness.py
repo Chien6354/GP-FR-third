@@ -34,6 +34,48 @@ def confusion_from_scores(scores):
     return 1.0 - margin
 
 
+def normalise_ensemble_scores(scores):
+    """Convert probability or decision scores to equal-weight class scores."""
+    scores = np.asarray(scores, dtype=float)
+    if scores.ndim == 1:
+        scores = np.column_stack((-scores, scores))
+    scores = scores - np.min(scores, axis=1, keepdims=True)
+    row_range = np.max(scores, axis=1, keepdims=True)
+    scores = np.divide(
+        scores,
+        row_range,
+        out=np.zeros_like(scores),
+        where=row_range > 0,
+    )
+    row_sum = np.sum(scores, axis=1, keepdims=True)
+    class_count = scores.shape[1]
+    return np.divide(
+        scores,
+        row_sum,
+        out=np.full_like(scores, 1.0 / class_count),
+        where=row_sum > 0,
+    )
+
+
+def fit_ensemble_member_scores(
+    train_features,
+    train_labels,
+    test_features,
+    classifier_idx,
+    random_state,
+):
+    scaler = preprocessing.MinMaxScaler()
+    train_norm = scaler.fit_transform(train_features)
+    test_norm = scaler.transform(test_features)
+    classifier = make_classifier(classifier_idx, random_state)
+    classifier.fit(train_norm, train_labels)
+    if hasattr(classifier, "predict_proba"):
+        raw_scores = classifier.predict_proba(test_norm)
+    else:
+        raw_scores = classifier.decision_function(test_norm)
+    return normalise_ensemble_scores(raw_scores), classifier.classes_
+
+
 def evaluate_features_5fold(features, labels, classifier_idx, cv_seed):
     """Return macro class accuracy and one out-of-fold result per sample."""
     features = np.asarray(features)

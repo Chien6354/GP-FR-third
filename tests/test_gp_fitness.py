@@ -2,7 +2,12 @@ import unittest
 
 import numpy as np
 
-from gp_fitness import confusion_from_scores, evaluate_features_5fold
+from gp_fitness import (
+    confusion_from_scores,
+    evaluate_features_5fold,
+    fit_ensemble_member_scores,
+    normalise_ensemble_scores,
+)
 
 
 class GpFitnessTests(unittest.TestCase):
@@ -31,6 +36,39 @@ class GpFitnessTests(unittest.TestCase):
         confusion = confusion_from_scores(scores)
 
         self.assertLess(confusion[0], confusion[1])
+
+    def test_ensemble_score_normalisation_equalises_model_weight(self):
+        scores = np.array(
+            [
+                [-4.0, 0.0, 8.0],
+                [0.2, 0.3, 0.5],
+            ]
+        )
+
+        normalised = normalise_ensemble_scores(scores)
+
+        np.testing.assert_allclose(np.sum(normalised, axis=1), [1.0, 1.0])
+        np.testing.assert_array_equal(
+            np.argmax(normalised, axis=1), np.argmax(scores, axis=1)
+        )
+
+    def test_ensemble_member_trains_on_balanced_subset_features(self):
+        labels = np.repeat(np.arange(10), 20)
+        train_features = np.eye(10)[labels]
+        test_features = np.eye(10)
+
+        scores, classes = fit_ensemble_member_scores(
+            train_features,
+            labels,
+            test_features,
+            classifier_idx=1,
+            random_state=23,
+        )
+
+        np.testing.assert_array_equal(classes, np.arange(10))
+        self.assertEqual(scores.shape, (10, 10))
+        np.testing.assert_allclose(np.sum(scores, axis=1), np.ones(10))
+        np.testing.assert_array_equal(np.argmax(scores, axis=1), np.arange(10))
 
 
 if __name__ == "__main__":

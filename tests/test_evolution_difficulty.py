@@ -68,7 +68,7 @@ class EvolutionDifficultyTests(unittest.TestCase):
                 "sample_balanced_indices",
                 side_effect=sample_side_effect,
             ):
-                evalGP_fgp.eaSimple(
+                _, _, final_difficulty = evalGP_fgp.eaSimple(
                     population,
                     toolbox,
                     cxpb=0.8,
@@ -87,6 +87,8 @@ class EvolutionDifficultyTests(unittest.TestCase):
         self.assertEqual(len(difficulty_arguments), 22)
         self.assertTrue(all(item is None for item in difficulty_arguments[:20]))
         self.assertTrue(all(item is not None for item in difficulty_arguments[20:]))
+        self.assertIsNotNone(final_difficulty)
+        self.assertEqual(len(final_difficulty["difficulty"]), len(labels))
 
 
 if __name__ == "__main__":

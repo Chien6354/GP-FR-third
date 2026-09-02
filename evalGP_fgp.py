@@ -70,7 +70,7 @@ def eaSimple(
     sampling_rng_state=None,
 ):
     if halloffame is None:
-        halloffame = tools.HallOfFame(10)
+        halloffame = tools.HallOfFame(100)
     if sample_labels is None:
         raise ValueError("sample_labels are required for balanced GP evaluation")
 
@@ -119,13 +119,13 @@ def eaSimple(
 
         observed = difficulty_table["evaluated_count"] > 0
         print(
-            f"Generation {gen}: best fitness={halloffame[0].fitness.values[0]:.6f}, "
+            f"Generation {gen}: historical best fitness={halloffame[0].fitness.values[0]:.6f}, "
             f"observed samples={int(numpy.sum(observed))}/{len(sample_labels)}, "
             f"mean difficulty={numpy.mean(difficulty_table['difficulty']):.6f}"
         )
 
         checkpoint_data = {
-            "checkpoint_version": 2,
+            "checkpoint_version": 3,
             "population": population,
             "generation": gen,
             "best_ind_gen": best_ind_gen,
@@ -142,4 +142,4 @@ def eaSimple(
                 population, toolbox, cxpb, mutpb, elitpb
             )
 
-    return population, best_ind_gen
+    return population, best_ind_gen, difficulty_table

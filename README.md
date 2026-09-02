@@ -19,6 +19,11 @@ constructed features are evaluated with a traditional classifier.
   with equal weights.
 - Five candidates are sampled by difficulty probability, and the most
   difficult candidate wins each tournament.
+- The GP population contains 100 individuals and retains one elite per
+  generation.
+- The 100 highest-fitness historical individuals form the final ensemble.
+- Each ensemble member independently samples a balanced training subset from
+  the final generation's difficulty table before fitting its classifier.
 
 ## Run
 
