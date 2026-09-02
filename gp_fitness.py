@@ -1,0 +1,64 @@
+import numpy as np
+from sklearn import preprocessing
+from sklearn.ensemble import ExtraTreesClassifier, RandomForestClassifier
+from sklearn.linear_model import LogisticRegression
+from sklearn.model_selection import StratifiedKFold
+from sklearn.svm import LinearSVC
+
+
+def make_classifier(classifier_idx, random_state):
+    if classifier_idx == 1:
+        return LinearSVC(random_state=random_state)
+    if classifier_idx == 2:
+        return RandomForestClassifier(random_state=random_state)
+    if classifier_idx == 3:
+        return LogisticRegression(random_state=random_state, max_iter=1000)
+    return ExtraTreesClassifier(random_state=random_state)
+
+
+def confusion_from_scores(scores):
+    """Measure ambiguity from the gap between the two highest class scores."""
+    scores = np.asarray(scores, dtype=float)
+    if scores.ndim == 1:
+        scores = np.column_stack((-scores, scores))
+    row_min = np.min(scores, axis=1, keepdims=True)
+    row_range = np.max(scores, axis=1, keepdims=True) - row_min
+    normalised = np.divide(
+        scores - row_min,
+        row_range,
+        out=np.zeros_like(scores),
+        where=row_range > 0,
+    )
+    top_two = np.partition(normalised, -2, axis=1)[:, -2:]
+    margin = np.max(top_two, axis=1) - np.min(top_two, axis=1)
+    return 1.0 - margin
+
+
+def evaluate_features_5fold(features, labels, classifier_idx, cv_seed):
+    """Return macro class accuracy and one out-of-fold result per sample."""
+    features = np.asarray(features)
+    labels = np.asarray(labels)
+    oof_predictions = np.empty_like(labels)
+    oof_confusion = np.empty(len(labels), dtype=float)
+    splitter = StratifiedKFold(n_splits=5, shuffle=True, random_state=cv_seed)
+
+    for fold, (fit_indices, validation_indices) in enumerate(
+        splitter.split(features, labels)
+    ):
+        scaler = preprocessing.MinMaxScaler()
+        fold_train = scaler.fit_transform(features[fit_indices])
+        fold_validation = scaler.transform(features[validation_indices])
+        classifier = make_classifier(classifier_idx, cv_seed + fold)
+        classifier.fit(fold_train, labels[fit_indices])
+        oof_predictions[validation_indices] = classifier.predict(fold_validation)
+        if hasattr(classifier, "predict_proba"):
+            scores = classifier.predict_proba(fold_validation)
+        else:
+            scores = classifier.decision_function(fold_validation)
+        oof_confusion[validation_indices] = confusion_from_scores(scores)
+
+    per_class_accuracy = [
+        np.mean(oof_predictions[labels == class_label] == class_label)
+        for class_label in np.unique(labels)
+    ]
+    return float(np.mean(per_class_accuracy)), oof_predictions, oof_confusion

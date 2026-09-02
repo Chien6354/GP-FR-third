@@ -1,0 +1,45 @@
+# GP-FR Long-Tailed Image Classification
+
+This repository contains a genetic programming (GP) system for long-tailed
+image classification. Each GP individual evolves an image-processing and
+feature-construction pipeline using operators such as region selection,
+Gaussian/Sobel/LoG filtering, HOG, SIFT, LBP, and histogram features. The
+constructed features are evaluated with a traditional classifier.
+
+## Training strategy
+
+- The original long-tailed dataset loading logic is retained.
+- Every individual receives an independently sampled balanced subset with
+  20 images from each of 10 classes.
+- Fitness is macro class accuracy from stratified 5-fold cross-validation.
+- Generations 1-10 use uniform class-wise sampling without replacement.
+- From generation 11 onward, sampling uses the previous generation's sample
+  difficulty table.
+- Difficulty combines normalized error rate and mean prediction confusion
+  with equal weights.
+- Five candidates are sampled by difficulty probability, and the most
+  difficult candidate wins each tournament.
+
+## Run
+
+The Windows batch script runs SVHN and EuroSAT experiments over 30 random
+seeds. It uses 30 GP generations by default:
+
+```bat
+run.bat
+```
+
+Override the generation count with the first argument:
+
+```bat
+run.bat 50
+```
+
+Update `PYTHON_EXE` in `run.bat` if the configured Conda environment is at a
+different location.
+
+## Tests
+
+```bash
+python -m unittest discover -s tests -v
+```
