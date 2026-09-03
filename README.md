@@ -11,7 +11,9 @@ constructed features are evaluated with a traditional classifier.
 - The original long-tailed dataset loading logic is retained.
 - Every individual receives an independently sampled balanced subset with
   20 images from each of 10 classes.
-- Fitness is macro class accuracy from stratified 5-fold cross-validation.
+- Each generation derives adaptive class weights from the valid population's
+  mean per-class error. Fitness is the corresponding weighted class recall
+  from stratified 5-fold cross-validation.
 - Generations 1-10 use uniform class-wise sampling without replacement.
 - From generation 11 onward, sampling uses the previous generation's sample
   difficulty table.

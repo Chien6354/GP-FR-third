@@ -10,6 +10,7 @@ from difficulty_sampling import (
     build_generation_difficulty,
     sample_balanced_indices,
 )
+from gp_fitness import adaptive_class_weights, adaptive_weighted_fitness
 
 def pop_compare(ind1, ind2):
     # List all available primitive types in each individual
@@ -106,7 +107,23 @@ def eaSimple(
             evaluation_tasks.append((individual, sample_indices, cv_seed))
 
         evaluation_results = list(toolbox.map(toolbox.evaluate, evaluation_tasks))
+        class_count = len(numpy.unique(sample_labels))
+        valid_class_recalls = [
+            result["class_recalls"]
+            for result in evaluation_results
+            if result["valid"]
+        ]
+        class_weights = adaptive_class_weights(
+            valid_class_recalls, class_count
+        )
         for individual, result in zip(population, evaluation_results):
+            if result["valid"]:
+                fitness = adaptive_weighted_fitness(
+                    result["class_recalls"], class_weights
+                )
+            else:
+                fitness = 0.0
+            result["fitness"] = (fitness,)
             individual.fitness.values = result["fitness"]
 
         # This table contains this generation only. It replaces, rather than
@@ -123,13 +140,19 @@ def eaSimple(
             f"observed samples={int(numpy.sum(observed))}/{len(sample_labels)}, "
             f"mean difficulty={numpy.mean(difficulty_table['difficulty']):.6f}"
         )
+        print(
+            f"Generation {gen}: adaptive class weights="
+            f"{numpy.round(class_weights, 6).tolist()}, "
+            f"valid individuals={len(valid_class_recalls)}/{len(population)}"
+        )
 
         checkpoint_data = {
-            "checkpoint_version": 3,
+            "checkpoint_version": 4,
             "population": population,
             "generation": gen,
             "best_ind_gen": best_ind_gen,
             "difficulty_table": difficulty_table,
+            "class_weights": class_weights,
             "sampling_rng_state": sampling_rng.bit_generator.state,
             "random_state": random.getstate(),
             "halloffame": halloffame,

@@ -363,25 +363,25 @@ def evalTrain(task):
                 train_tf.append(numpy.asarray(func(x_train[i][:, :])[0]))
 
         train_tf = numpy.asarray(train_tf)
-        accuracy, oof_predictions, oof_confusion = evaluate_features_5fold(
+        class_recalls, oof_predictions, oof_confusion = evaluate_features_5fold(
             train_tf, sample_labels, classifier_idx, cv_seed
         )
         result = {
-            "fitness": (accuracy,),
+            "valid": True,
+            "class_recalls": class_recalls,
             "sample_indices": sample_indices,
             "errors": (oof_predictions != sample_labels).astype(numpy.int8),
             "confusion": oof_confusion,
         }
     except Exception as exc:
-        accuracy = 0.0
         print(f"Individual evaluation failed: {exc}")
         result = {
-            "fitness": (accuracy,),
+            "valid": False,
+            "class_recalls": numpy.asarray([], dtype=float),
             "sample_indices": numpy.asarray([], dtype=numpy.int64),
             "errors": numpy.asarray([], dtype=numpy.int8),
             "confusion": numpy.asarray([], dtype=float),
         }
-    print(accuracy)
     return result
 
 
@@ -408,7 +408,7 @@ def GPMain(pkl_file,randomSeeds):
     try:
         with open(pkl_file, "rb") as cp_file:
             checkpoint_data = pickle.load(cp_file)
-            if checkpoint_data.get('checkpoint_version') != 3:
+            if checkpoint_data.get('checkpoint_version') != 4:
                 raise ValueError("Unsupported checkpoint format")
             print("已读取")
             pop = checkpoint_data['population']

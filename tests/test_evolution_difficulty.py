@@ -38,7 +38,8 @@ class EvolutionDifficultyTests(unittest.TestCase):
         def evaluate(task):
             _, sample_indices, _ = task
             return {
-                "fitness": (0.5,),
+                "valid": True,
+                "class_recalls": np.full(10, 0.5),
                 "sample_indices": sample_indices,
                 "errors": np.zeros(len(sample_indices), dtype=np.int8),
                 "confusion": np.zeros(len(sample_indices), dtype=float),
@@ -89,6 +90,75 @@ class EvolutionDifficultyTests(unittest.TestCase):
         self.assertTrue(all(item is not None for item in difficulty_arguments[20:]))
         self.assertIsNotNone(final_difficulty)
         self.assertEqual(len(final_difficulty["difficulty"]), len(labels))
+
+    def test_invalid_individual_is_excluded_from_adaptive_weights(self):
+        labels = np.repeat(
+            np.arange(10), [200, 158, 126, 100, 79, 63, 50, 40, 32, 20]
+        )
+        fixed_indices = np.concatenate(
+            [np.flatnonzero(labels == class_label)[:20] for class_label in range(10)]
+        )
+
+        def evaluate(task):
+            individual, sample_indices, _ = task
+            if individual[0] == 2:
+                return {
+                    "valid": False,
+                    "class_recalls": np.array([]),
+                    "sample_indices": np.array([], dtype=np.int64),
+                    "errors": np.array([], dtype=np.int8),
+                    "confusion": np.array([]),
+                }
+            recalls = np.ones(10)
+            recalls[individual[0]] = 0.0
+            return {
+                "valid": True,
+                "class_recalls": recalls,
+                "sample_indices": sample_indices,
+                "errors": np.zeros(len(sample_indices), dtype=np.int8),
+                "confusion": np.zeros(len(sample_indices)),
+            }
+
+        toolbox = base.Toolbox()
+        toolbox.register("evaluate", evaluate)
+        toolbox.register("map", map)
+        toolbox.register("select", tools.selTournament, tournsize=2)
+        toolbox.register("selectElitism", tools.selBest)
+        toolbox.register("mate", lambda left, right: (left, right))
+        toolbox.register("mutate", lambda individual: (individual,))
+        population = [
+            creator.DifficultyTestIndividual([value]) for value in range(3)
+        ]
+        halloffame = tools.HallOfFame(3)
+        checkpoint = tempfile.NamedTemporaryFile(
+            suffix=".pkl", dir=".", delete=False
+        )
+        checkpoint.close()
+        try:
+            with mock.patch.object(
+                evalGP_fgp,
+                "sample_balanced_indices",
+                return_value=fixed_indices,
+            ):
+                evalGP_fgp.eaSimple(
+                    population,
+                    toolbox,
+                    cxpb=0.8,
+                    mutpb=0.19,
+                    elitpb=0.0,
+                    ngen=1,
+                    start_gen=1,
+                    pkl_file=checkpoint.name,
+                    halloffame=halloffame,
+                    sample_labels=labels,
+                    random_seed=5,
+                )
+        finally:
+            os.unlink(checkpoint.name)
+
+        self.assertAlmostEqual(population[0].fitness.values[0], 0.5)
+        self.assertAlmostEqual(population[1].fitness.values[0], 0.5)
+        self.assertAlmostEqual(population[2].fitness.values[0], 0.0)
 
 
 if __name__ == "__main__":

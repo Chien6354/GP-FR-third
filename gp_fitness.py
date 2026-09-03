@@ -76,8 +76,31 @@ def fit_ensemble_member_scores(
     return normalise_ensemble_scores(raw_scores), classifier.classes_
 
 
+def adaptive_class_weights(class_recalls, class_count):
+    """Calculate generation-level class weights from valid GP recalls."""
+    class_recalls = np.asarray(class_recalls, dtype=float)
+    if class_recalls.size == 0:
+        return np.full(class_count, 1.0 / class_count)
+    if class_recalls.ndim != 2 or class_recalls.shape[1] != class_count:
+        raise ValueError("Class recall matrix has an unexpected shape")
+
+    mean_error = np.mean(1.0 - class_recalls, axis=0)
+    error_sum = float(np.sum(mean_error))
+    if not np.isfinite(error_sum) or error_sum <= 0.0:
+        return np.full(class_count, 1.0 / class_count)
+    return mean_error / error_sum
+
+
+def adaptive_weighted_fitness(class_recalls, class_weights):
+    class_recalls = np.asarray(class_recalls, dtype=float)
+    class_weights = np.asarray(class_weights, dtype=float)
+    if class_recalls.shape != class_weights.shape:
+        raise ValueError("Class recalls and weights must have the same shape")
+    return float(np.dot(class_weights, class_recalls))
+
+
 def evaluate_features_5fold(features, labels, classifier_idx, cv_seed):
-    """Return macro class accuracy and one out-of-fold result per sample."""
+    """Return per-class recall and one out-of-fold result per sample."""
     features = np.asarray(features)
     labels = np.asarray(labels)
     oof_predictions = np.empty_like(labels)
@@ -99,8 +122,8 @@ def evaluate_features_5fold(features, labels, classifier_idx, cv_seed):
             scores = classifier.decision_function(fold_validation)
         oof_confusion[validation_indices] = confusion_from_scores(scores)
 
-    per_class_accuracy = [
+    per_class_recall = np.asarray([
         np.mean(oof_predictions[labels == class_label] == class_label)
         for class_label in np.unique(labels)
-    ]
-    return float(np.mean(per_class_accuracy)), oof_predictions, oof_confusion
+    ], dtype=float)
+    return per_class_recall, oof_predictions, oof_confusion
