@@ -27,6 +27,16 @@ constructed features are evaluated with a traditional classifier.
 - Each ensemble member independently samples a balanced training subset from
   the final generation's difficulty table before fitting its classifier.
 
+Each generation logs its mean per-class OOF recall and error, adaptive class
+weights, current fitness summary, recall change from the previous generation,
+and the recall change weighted by the previous generation's weights. A
+positive previous-weighted recall delta indicates improvement in the classes
+emphasized by the preceding generation.
+
+The diagnostics are updated after every generation in `adaptive_metrics/` as
+both a CSV table and a four-panel PNG containing recall and weight heatmaps,
+fitness curves, and the previous-weighted recall delta.
+
 ## Run
 
 The Windows batch script runs SVHN and EuroSAT experiments over 30 random

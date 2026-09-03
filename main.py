@@ -2,6 +2,7 @@
 import argparse
 import random
 import time
+from pathlib import Path
 
 from scipy.ndimage import zoom
 from sklearn.metrics import accuracy_score, classification_report, f1_score
@@ -59,6 +60,10 @@ parser.add_argument(
 parser.add_argument(
     "--generations", default=2, type=int,
     help="Number of GP generations"
+)
+parser.add_argument(
+    "--metrics_dir", default="adaptive_metrics", type=str,
+    help="Directory for per-generation adaptive fitness CSV and plot"
 )
 
 opt = parser.parse_args()
@@ -404,6 +409,9 @@ def GPMain(pkl_file,randomSeeds):
     random.seed(randomSeeds)
     difficulty_table = None
     sampling_rng_state = None
+    previous_class_weights = None
+    previous_mean_class_recalls = None
+    metrics_history = None
     hof = None
     try:
         with open(pkl_file, "rb") as cp_file:
@@ -414,6 +422,9 @@ def GPMain(pkl_file,randomSeeds):
             pop = checkpoint_data['population']
             start_gen = checkpoint_data['generation'] + 1
             difficulty_table = checkpoint_data.get('difficulty_table')
+            previous_class_weights = checkpoint_data.get('class_weights')
+            previous_mean_class_recalls = checkpoint_data.get('mean_class_recalls')
+            metrics_history = checkpoint_data.get('metrics_history')
             sampling_rng_state = checkpoint_data.get('sampling_rng_state')
             hof = checkpoint_data.get('halloffame')
             if checkpoint_data.get('random_state') is not None:
@@ -426,6 +437,12 @@ def GPMain(pkl_file,randomSeeds):
     # print('the size of population', len(pop))
     if hof is None:
         hof = tools.HallOfFame(100)
+    metrics_stem = Path(opt.log_file).stem
+    metrics_dir = Path(opt.metrics_dir)
+    metrics_csv_path = str(metrics_dir / f"{metrics_stem}_adaptive_metrics.csv")
+    metrics_plot_path = str(metrics_dir / f"{metrics_stem}_adaptive_metrics.png")
+    print(f"AdaptiveMetricsCsv: {metrics_csv_path}")
+    print(f"AdaptiveMetricsPlot: {metrics_plot_path}")
     num_processes = 1
     # pop, log, best_ind_gen = evalGP.eaSimple(pop, toolbox, cxProb, mutProb, elitismProb, generation,
     #                                          stats=mstats, halloffame=hof, verbose=True)
@@ -436,7 +453,12 @@ def GPMain(pkl_file,randomSeeds):
                                                   sample_labels=y_train,
                                                   random_seed=randomSeeds,
                                                   difficulty_table=difficulty_table,
-                                                  sampling_rng_state=sampling_rng_state)
+                                                  sampling_rng_state=sampling_rng_state,
+                                                  previous_class_weights=previous_class_weights,
+                                                  previous_mean_class_recalls=previous_mean_class_recalls,
+                                                  metrics_history=metrics_history,
+                                                  metrics_csv_path=metrics_csv_path,
+                                                  metrics_plot_path=metrics_plot_path)
         pool.close()
         pool.join()
     return pop, hof, difficulty_table

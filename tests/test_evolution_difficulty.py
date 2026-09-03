@@ -1,7 +1,10 @@
+import io
 import os
+import pickle
 import random
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from unittest import mock
 
 import numpy as np
@@ -64,24 +67,28 @@ class EvolutionDifficultyTests(unittest.TestCase):
         )
         checkpoint.close()
         try:
-            with mock.patch.object(
-                evalGP_fgp,
-                "sample_balanced_indices",
-                side_effect=sample_side_effect,
-            ):
-                _, _, final_difficulty = evalGP_fgp.eaSimple(
-                    population,
-                    toolbox,
-                    cxpb=0.8,
-                    mutpb=0.19,
-                    elitpb=0.0,
-                    ngen=11,
-                    start_gen=1,
-                    pkl_file=checkpoint.name,
-                    halloffame=halloffame,
-                    sample_labels=labels,
-                    random_seed=3,
-                )
+            output = io.StringIO()
+            with redirect_stdout(output):
+                with mock.patch.object(
+                    evalGP_fgp,
+                    "sample_balanced_indices",
+                    side_effect=sample_side_effect,
+                ):
+                    _, _, final_difficulty = evalGP_fgp.eaSimple(
+                        population,
+                        toolbox,
+                        cxpb=0.8,
+                        mutpb=0.19,
+                        elitpb=0.0,
+                        ngen=11,
+                        start_gen=1,
+                        pkl_file=checkpoint.name,
+                        halloffame=halloffame,
+                        sample_labels=labels,
+                        random_seed=3,
+                    )
+            with open(checkpoint.name, "rb") as checkpoint_file:
+                checkpoint_data = pickle.load(checkpoint_file)
         finally:
             os.unlink(checkpoint.name)
 
@@ -90,6 +97,12 @@ class EvolutionDifficultyTests(unittest.TestCase):
         self.assertTrue(all(item is not None for item in difficulty_arguments[20:]))
         self.assertIsNotNone(final_difficulty)
         self.assertEqual(len(final_difficulty["difficulty"]), len(labels))
+        self.assertIn("Generation 1: recall delta after previous weights=N/A", output.getvalue())
+        self.assertIn("Generation 2: previous adaptive class weights=", output.getvalue())
+        self.assertIn("Generation 2: recall delta after previous weights=", output.getvalue())
+        self.assertIn("Generation 2: previous-weighted recall delta=", output.getvalue())
+        self.assertIn("Generation 2: mean class OOF errors=", output.getvalue())
+        np.testing.assert_allclose(checkpoint_data["mean_class_recalls"], np.full(10, 0.5))
 
     def test_invalid_individual_is_excluded_from_adaptive_weights(self):
         labels = np.repeat(

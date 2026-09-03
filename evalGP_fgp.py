@@ -11,6 +11,7 @@ from difficulty_sampling import (
     sample_balanced_indices,
 )
 from gp_fitness import adaptive_class_weights, adaptive_weighted_fitness
+from evolution_metrics import save_metrics_artifacts
 
 def pop_compare(ind1, ind2):
     # List all available primitive types in each individual
@@ -69,11 +70,18 @@ def eaSimple(
     random_seed=0,
     difficulty_table=None,
     sampling_rng_state=None,
+    previous_class_weights=None,
+    previous_mean_class_recalls=None,
+    metrics_history=None,
+    metrics_csv_path=None,
+    metrics_plot_path=None,
 ):
     if halloffame is None:
         halloffame = tools.HallOfFame(100)
     if sample_labels is None:
         raise ValueError("sample_labels are required for balanced GP evaluation")
+    if metrics_history is None:
+        metrics_history = []
 
     sampling_rng = numpy.random.default_rng(random_seed)
     if sampling_rng_state is not None:
@@ -113,6 +121,10 @@ def eaSimple(
             for result in evaluation_results
             if result["valid"]
         ]
+        if valid_class_recalls:
+            mean_class_recalls = numpy.mean(valid_class_recalls, axis=0)
+        else:
+            mean_class_recalls = numpy.zeros(class_count, dtype=float)
         class_weights = adaptive_class_weights(
             valid_class_recalls, class_count
         )
@@ -125,6 +137,23 @@ def eaSimple(
                 fitness = 0.0
             result["fitness"] = (fitness,)
             individual.fitness.values = result["fitness"]
+
+        current_fitnesses = numpy.asarray(
+            [individual.fitness.values[0] for individual in population],
+            dtype=float,
+        )
+        valid_indices = [
+            index
+            for index, result in enumerate(evaluation_results)
+            if result["valid"]
+        ]
+        if valid_indices:
+            current_best_index = max(
+                valid_indices, key=lambda index: current_fitnesses[index]
+            )
+            current_best_recalls = evaluation_results[current_best_index]["class_recalls"]
+        else:
+            current_best_recalls = numpy.zeros(class_count, dtype=float)
 
         # This table contains this generation only. It replaces, rather than
         # accumulates with, the table used to sample the current generation.
@@ -145,6 +174,58 @@ def eaSimple(
             f"{numpy.round(class_weights, 6).tolist()}, "
             f"valid individuals={len(valid_class_recalls)}/{len(population)}"
         )
+        print(
+            f"Generation {gen}: mean class OOF recalls="
+            f"{numpy.round(mean_class_recalls, 6).tolist()}"
+        )
+        print(
+            f"Generation {gen}: mean class OOF errors="
+            f"{numpy.round(1.0 - mean_class_recalls, 6).tolist()}"
+        )
+        print(
+            f"Generation {gen}: current best class OOF recalls="
+            f"{numpy.round(current_best_recalls, 6).tolist()}"
+        )
+        print(
+            f"Generation {gen}: current fitness mean="
+            f"{numpy.mean(current_fitnesses):.6f}, "
+            f"max={numpy.max(current_fitnesses):.6f}"
+        )
+        if previous_mean_class_recalls is None:
+            recall_delta = None
+            previous_weighted_recall_delta = None
+            print(f"Generation {gen}: recall delta after previous weights=N/A")
+        else:
+            recall_delta = mean_class_recalls - previous_mean_class_recalls
+            previous_weighted_recall_delta = float(
+                numpy.dot(previous_class_weights, recall_delta)
+            )
+            print(
+                f"Generation {gen}: previous adaptive class weights="
+                f"{numpy.round(previous_class_weights, 6).tolist()}"
+            )
+            print(
+                f"Generation {gen}: recall delta after previous weights="
+                f"{numpy.round(recall_delta, 6).tolist()}"
+            )
+            print(
+                f"Generation {gen}: previous-weighted recall delta="
+                f"{previous_weighted_recall_delta:.6f}"
+            )
+
+        metrics_history.append({
+            "generation": gen,
+            "sampling_mode": sampling_mode,
+            "valid_individuals": len(valid_class_recalls),
+            "population_size": len(population),
+            "historical_best_fitness": float(halloffame[0].fitness.values[0]),
+            "current_fitness_mean": float(numpy.mean(current_fitnesses)),
+            "current_fitness_max": float(numpy.max(current_fitnesses)),
+            "previous_weighted_recall_delta": previous_weighted_recall_delta,
+            "class_weights": class_weights.copy(),
+            "mean_class_recalls": mean_class_recalls.copy(),
+            "recall_delta": None if recall_delta is None else recall_delta.copy(),
+        })
 
         checkpoint_data = {
             "checkpoint_version": 4,
@@ -153,12 +234,25 @@ def eaSimple(
             "best_ind_gen": best_ind_gen,
             "difficulty_table": difficulty_table,
             "class_weights": class_weights,
+            "mean_class_recalls": mean_class_recalls,
+            "metrics_history": metrics_history,
             "sampling_rng_state": sampling_rng.bit_generator.state,
             "random_state": random.getstate(),
             "halloffame": halloffame,
         }
         with open(pkl_file, "wb") as cp_file:
             pickle.dump(checkpoint_data, cp_file)
+
+        if metrics_csv_path is not None and metrics_plot_path is not None:
+            try:
+                save_metrics_artifacts(
+                    metrics_history, metrics_csv_path, metrics_plot_path
+                )
+            except Exception as exc:
+                print(f"Generation {gen}: adaptive metrics export failed: {exc}")
+
+        previous_class_weights = class_weights.copy()
+        previous_mean_class_recalls = mean_class_recalls.copy()
 
         if gen < ngen:
             population[:] = _next_generation(
