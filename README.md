@@ -14,7 +14,7 @@ B retains the old tournament mechanism but uses the shared error-rate difficulty
 
 ## Shared controls
 
-Population 100; 50 generations by default; every individual is reevaluated each generation.
+Population 100; 50 generations and 10 evaluation processes by default; every individual is reevaluated each generation.
 Each subset contains exactly 20 unique images from each of 10 classes. Generations 1-10
 use identical uniform sampling across paired groups. Subsequently each class supplies
 4 uniform exploration images plus 16 strategy images. A selects its other 16 uniformly.
@@ -83,6 +83,13 @@ from another working directory. For example:
 .\run\C_spe.bat --datasets SVHN EuroSAT --seeds 1 2 3 --skip_completed
 .\run\D_spl.bat --dry_run --seeds 1
 ```
+
+Press Ctrl+C once to stop the current launcher: its training process and all Pool
+workers are terminated, and no later seed/group is started. On Windows a kill-on-close
+Job Object contains the training tree; other launchers in other terminals are unaffected.
+The runner exits with code 130. Checkpoints are replaced atomically, so interruption
+during a save keeps the preceding complete generation. Rerun the same command to resume;
+the unfinished generation is repeated. Override the default with `--num_processes 4`.
 
 Formal experiment, two datasets and 30 seeds:
 

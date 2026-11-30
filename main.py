@@ -29,6 +29,7 @@ from sklearn.linear_model import LogisticRegression
 from sklearn import preprocessing
 from difficulty_sampling import sample_balanced_indices
 from experiment_sampling import SamplingConfig, uniform_ensemble_assignment
+from process_control import ignore_worker_interrupts
 from gp_fitness import (
     evaluate_features_5fold,
     fit_ensemble_member_scores,
@@ -74,7 +75,7 @@ parser.add_argument("--exploration_samples", type=int, default=4)
 parser.add_argument("--spe_bins", type=int, default=5)
 parser.add_argument("--spl_start_fraction", type=float, default=0.4)
 parser.add_argument("--spl_full_generation", type=int, default=40)
-parser.add_argument("--num_processes", type=int, default=1)
+parser.add_argument("--num_processes", type=int, default=10)
 parser.add_argument("--ensemble_size", type=int, default=100)
 parser.add_argument("--experiment_root", default="sampling_experiments")
 parser.add_argument("--result_file", default=None)
@@ -485,7 +486,7 @@ def GPMain(pkl_file,randomSeeds):
     num_processes = opt.num_processes
     # pop, log, best_ind_gen = evalGP.eaSimple(pop, toolbox, cxProb, mutProb, elitismProb, generation,
     #                                          stats=mstats, halloffame=hof, verbose=True)
-    with multiprocessing.Pool(processes=num_processes) as pool:
+    with multiprocessing.Pool(processes=num_processes, initializer=ignore_worker_interrupts) as pool:
         toolbox.register("map", pool.map)
         pop, best_ind_gen, difficulty_table = evalGP.eaSimple(pop, toolbox, cxProb, mutProb, elitismProb, generation,start_gen,pkl_file,
                                                   halloffame=hof, verbose=True,

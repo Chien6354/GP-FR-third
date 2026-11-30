@@ -3,9 +3,11 @@ import argparse
 import csv
 import json
 import statistics
+import signal
 import subprocess
 import sys
 from pathlib import Path
+from process_control import raise_interrupt, run_training_process
 
 
 METRICS = ("macro_recall", "top1_accuracy", "macro_f1", "head_accuracy",
@@ -43,7 +45,7 @@ def summarize(root):
     return rows
 
 
-def main():
+def _main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--datasets", nargs="+", default=["cifar10"])
     parser.add_argument("--groups", nargs="+", choices=list("ABCD"), default=list("ABCD"))
@@ -54,7 +56,7 @@ def main():
     parser.add_argument("--spe_bins", type=int, default=5)
     parser.add_argument("--spl_start_fraction", type=float, default=0.4)
     parser.add_argument("--spl_full_generation", type=int, default=40)
-    parser.add_argument("--num_processes", type=int, default=1)
+    parser.add_argument("--num_processes", type=int, default=10)
     parser.add_argument("--ensemble_size", type=int, default=100)
     parser.add_argument("--output_root", default="sampling_experiments")
     parser.add_argument("--python", default=sys.executable)
@@ -98,7 +100,7 @@ def main():
                     command += ["--" + name, str(getattr(args, name))]
                 print(subprocess.list2cmdline(command), flush=True)
                 if not args.dry_run:
-                    code = subprocess.run(command, cwd=project).returncode
+                    code = run_training_process(command, cwd=project)
                     if code:
                         failures.append({"dataset": dataset, "group": group, "seed": seed, "exit_code": code})
                     summarize(root)
@@ -109,5 +111,18 @@ def main():
         raise SystemExit(f"{len(failures)} runs failed; see {root / 'failures.json'}")
 
 
+def main():
+    try:
+        _main()
+    except KeyboardInterrupt:
+        print("\nStopped: training and its workers terminated; no more experiments will start.", flush=True)
+        print("Rerun the same command to resume from the last completed generation.", flush=True)
+        return 130
+    return 0
+
+
 if __name__ == "__main__":
-    main()
+    signal.signal(signal.SIGINT, raise_interrupt)
+    if hasattr(signal, "SIGBREAK"):
+        signal.signal(signal.SIGBREAK, raise_interrupt)
+    raise SystemExit(main())

@@ -1,4 +1,6 @@
 import pickle
+import os
+from pathlib import Path
 import random
 from deap import tools
 from collections import defaultdict
@@ -9,6 +11,17 @@ from difficulty_sampling import build_generation_difficulty
 from gp_fitness import adaptive_weighted_fitness
 from evolution_metrics import save_metrics_artifacts
 from experiment_sampling import SamplingConfig, sample_experiment_indices, sampling_diagnostics
+
+
+def save_checkpoint(payload, path):
+    """Never overwrite the last complete generation with a partially written pickle."""
+    target = Path(path)
+    temporary = target.with_suffix(target.suffix + ".tmp")
+    with temporary.open("wb") as handle:
+        pickle.dump(payload, handle)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(temporary, target)
 
 def pop_compare(ind1, ind2):
     # List all available primitive types in each individual
@@ -271,8 +284,7 @@ def eaSimple(
             "random_state": random.getstate(),
             "halloffame": halloffame,
         }
-        with open(pkl_file, "wb") as cp_file:
-            pickle.dump(checkpoint_data, cp_file)
+        save_checkpoint(checkpoint_data, pkl_file)
 
         if metrics_csv_path is not None and metrics_plot_path is not None:
             try:
