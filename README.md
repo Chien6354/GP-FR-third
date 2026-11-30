@@ -148,8 +148,10 @@ statistical significance.
 python run_sampling_experiments.py --summarize_only
 ```
 
-Rerunning an interrupted command resumes a matching checkpoint. --skip_completed skips
-matching results. Old, corrupt or mismatched checkpoints fail explicitly. Total generation
+Rerunning an interrupted command resumes a matching checkpoint. Matching completed results
+are skipped by default (`--skip_completed`); use `--rerun_completed` to explicitly
+reevaluate them. Runs with only a checkpoint and no final result still continue.
+Old, corrupt or mismatched checkpoints fail explicitly. Total generation
 budget is part of the signature because it controls the SPE schedule; changing it requires
 a new output root. Use separate roots for all sensitivity experiments.
 

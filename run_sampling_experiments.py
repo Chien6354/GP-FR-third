@@ -62,7 +62,12 @@ def _main():
     parser.add_argument("--python", default=sys.executable)
     parser.add_argument("--dry_run", action="store_true")
     parser.add_argument("--summarize_only", action="store_true")
-    parser.add_argument("--skip_completed", action="store_true")
+    completion = parser.add_mutually_exclusive_group()
+    completion.add_argument("--skip_completed", dest="skip_completed", action="store_true",
+                            help="Skip matching completed results (default)")
+    completion.add_argument("--rerun_completed", dest="skip_completed", action="store_false",
+                            help="Reevaluate completed runs using their checkpoints")
+    parser.set_defaults(skip_completed=True)
     args = parser.parse_args()
     project = Path(__file__).resolve().parent
     root = Path(args.output_root).resolve()
