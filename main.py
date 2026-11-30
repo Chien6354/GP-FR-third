@@ -30,9 +30,9 @@ from sklearn import preprocessing
 from difficulty_sampling import sample_balanced_indices
 from experiment_sampling import SamplingConfig, uniform_ensemble_assignment
 from process_control import ignore_worker_interrupts
+from ensemble_evaluation import configure_worker, collect_ensemble_scores
 from gp_fitness import (
     evaluate_features_5fold,
-    fit_ensemble_member_scores,
 )
 import saveFile
 import pickle
@@ -586,19 +586,10 @@ def evalTestLegacy(toolbox, individual, trainData, trainLabel, test, testL):
     return final_predictions, final_report, top1_accuracy, top5_accuracy, accuracy_group1, accuracy_group2, accuracy_group3, mean_accuracy_by_class, macro_f1
 
 
-def extract_individual_features(func, data, indices):
-    features = []
-    if Is_RGB:
-        for index in indices:
-            features.append(numpy.asarray(func(
-                data[index][0, :, :],
-                data[index][1, :, :],
-                data[index][2, :, :],
-            )[0]))
-    else:
-        for index in indices:
-            features.append(numpy.asarray(func(data[index][:, :])[0]))
-    return numpy.asarray(features)
+def initialize_ensemble_worker():
+    # Spawn imports this module and loads the same dataset once per worker.
+    # Only member tasks are serialized, not full image arrays per task.
+    configure_worker(x_train, y_train, x_test, Is_RGB, toolbox.compile)
 
 
 def evalTestEnsemble(
@@ -612,41 +603,14 @@ def evalTestEnsemble(
     random_seed,
 ):
     classes = numpy.unique(numpy.concatenate((trainLabel, testL)))
-    class_to_column = {class_label: column for column, class_label in enumerate(classes)}
-    ensemble_scores = numpy.zeros((len(testL), len(classes)), dtype=float)
-    valid_ensemble_size = 0
-
+    tasks = []
     for ensemble_index, individual in enumerate(individuals[:opt.ensemble_size]):
-        try:
-            sample_indices, classifier_seed = uniform_ensemble_assignment(
-                trainLabel, random_seed, ensemble_index)
-            sample_labels = trainLabel[sample_indices]
-            func = toolbox.compile(expr=individual)
-            classifier_idx = individual[len(individual) - 1].value
-            train_features = extract_individual_features(
-                func, trainData, sample_indices
-            )
-            test_features = extract_individual_features(
-                func, test, range(len(testL))
-            )
-
-            model_scores, model_classes = fit_ensemble_member_scores(
-                train_features,
-                sample_labels,
-                test_features,
-                classifier_idx,
-                classifier_seed,
-            )
-            for local_column, class_label in enumerate(model_classes):
-                ensemble_scores[:, class_to_column[class_label]] += model_scores[:, local_column]
-            valid_ensemble_size += 1
-        except Exception as exc:
-            print(f"Ensemble individual {ensemble_index + 1} failed: {exc}")
-
-    if valid_ensemble_size == 0:
-        raise RuntimeError("No Hall-of-Fame individual produced a valid ensemble model")
-
-    ensemble_scores /= valid_ensemble_size
+        sample_indices, classifier_seed = uniform_ensemble_assignment(
+            trainLabel, random_seed, ensemble_index)
+        classifier_idx = individual[len(individual) - 1].value
+        tasks.append((ensemble_index, individual, sample_indices, classifier_idx, classifier_seed))
+    ensemble_scores, valid_ensemble_size = collect_ensemble_scores(
+        tasks, classes, len(testL), opt.num_processes, initialize_ensemble_worker)
     final_predictions = classes[numpy.argmax(ensemble_scores, axis=1)]
     top1_accuracy = numpy.mean(final_predictions == testL)
     top_k = min(5, len(classes))

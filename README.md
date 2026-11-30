@@ -31,6 +31,12 @@ or uniform exploration images. Final Hall-of-Fame members (up to 100) train on u
 balanced subsets. Assignments depend only on run seed and member slot, remain shared
 across groups, and do not change when a different member fails.
 
+Final evaluation also uses `--num_processes` (default 10), with at most one worker
+per ensemble member. Workers load the dataset once and process members independently.
+No member progress output is added. Scores are summed in member order, so completion order does not change
+voting arithmetic. `--num_processes 1` retains serial evaluation. Parallel feature matrices
+use more RAM; the process count can be reduced without changing checkpoint configuration.
+
 ## Sampling schedules
 
 C divides [0,1] error rates into five fixed-width bins per class. Bin weights are
