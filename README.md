@@ -66,6 +66,24 @@ Inspect commands without training:
 .\run_sampling_experiments.bat --dry_run --seeds 1
 ```
 
+Run the groups separately using the four scripts in `run/`:
+
+```powershell
+.\run\A_uniform.bat
+.\run\B_hard.bat
+.\run\C_spe.bat
+.\run\D_spl.bat
+```
+
+Each script defaults to SVHN, seeds 1-5 and 50 generations, and accepts the same
+options as the matrix runner. It selects only its own group, including when launched
+from another working directory. For example:
+
+```powershell
+.\run\C_spe.bat --datasets SVHN EuroSAT --seeds 1 2 3 --skip_completed
+.\run\D_spl.bat --dry_run --seeds 1
+```
+
 Formal experiment, two datasets and 30 seeds:
 
 ```powershell
