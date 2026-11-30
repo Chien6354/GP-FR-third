@@ -54,7 +54,7 @@ Activate an environment containing the existing GP/image dependencies and supply
 existing datasets under data/. The batch files use PYTHON_EXE if set, otherwise python.
 No training is started automatically by implementation or tests.
 
-Pilot: SVHN, A/B/C/D, paired seeds 1-5, 50 generations (20 runs):
+Pilot: CIFAR-10 (`cifar10`), A/B/C/D, paired seeds 1-5, 50 generations (20 runs):
 
 ```powershell
 .\run_sampling_experiments.bat
@@ -75,7 +75,7 @@ Run the groups separately using the four scripts in `run/`:
 .\run\D_spl.bat
 ```
 
-Each script defaults to SVHN, seeds 1-5 and 50 generations, and accepts the same
+Each script defaults to CIFAR-10 (`cifar10`), seeds 1-5 and 50 generations, and accepts the same
 options as the matrix runner. It selects only its own group, including when launched
 from another working directory. For example:
 
@@ -93,7 +93,7 @@ python run_sampling_experiments.py --datasets SVHN EuroSAT --seeds 1 2 3 4 5 6 7
 Single group:
 
 ```powershell
-python main.py --dataset SVHN --sampling_group C --randomSeeds 1 --generations 50
+python main.py --dataset cifar10 --sampling_group C --randomSeeds 1 --generations 50
 ```
 
 Sensitivity runs must use a different output root:

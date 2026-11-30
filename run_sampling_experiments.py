@@ -45,7 +45,7 @@ def summarize(root):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--datasets", nargs="+", default=["SVHN"])
+    parser.add_argument("--datasets", nargs="+", default=["cifar10"])
     parser.add_argument("--groups", nargs="+", choices=list("ABCD"), default=list("ABCD"))
     parser.add_argument("--seeds", nargs="+", type=int, default=list(range(1, 6)))
     parser.add_argument("--generations", type=int, default=50)

@@ -52,7 +52,7 @@ parser.add_argument(
     help="Dataset name (choose from the provided options)",
     type=str,
     choices=["mnist", "cifar10", "fashion_mnist", "STL", "MBI", "MRB", "MRD", "SVHN", "EuroSAT"],  # 限制可选值
-    default="SVHN"  # 设置默认值
+    default="cifar10"  # 设置默认值
 )
 
 
