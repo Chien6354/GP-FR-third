@@ -1,62 +1,138 @@
-# GP-FR Long-Tailed Image Classification
+# GP-FR-third: controlled sampling experiments
 
-This repository contains a genetic programming (GP) system for long-tailed
-image classification. Each GP individual evolves an image-processing and
-feature-construction pipeline using operators such as region selection,
-Gaussian/Sobel/LoG filtering, HOG, SIFT, LBP, and histogram features. The
-constructed features are evaluated with a traditional classifier.
+The root implementation provides four sampling-only GP experiment groups:
 
-## Training strategy
+- A: uniform class-balanced sampling.
+- B: difficulty-weighted candidates, followed by hardest-of-five selection.
+- C: SPE-inspired fixed-width difficulty bins with scheduled bin quotas.
+- D: SPL-inspired easy-to-hard eligible pools.
 
-- The original long-tailed dataset loading logic is retained.
-- Every individual receives an independently sampled balanced subset with
-  20 images from each of 10 classes.
-- Each generation derives adaptive class weights from the valid population's
-  mean per-class error. Fitness is the corresponding weighted class recall
-  from stratified 5-fold cross-validation.
-- Generations 1-10 use uniform class-wise sampling without replacement.
-- From generation 11 onward, sampling uses the previous generation's sample
-  difficulty table.
-- Difficulty combines normalized error rate and mean prediction confusion
-  with equal weights.
-- Five candidates are sampled by difficulty probability, and the most
-  difficult candidate wins each tournament.
-- The GP population contains 100 individuals and retains one elite per
-  generation.
-- The 100 highest-fitness historical individuals form the final ensemble.
-- Each ensemble member independently samples a balanced training subset from
-  the final generation's difficulty table before fitting its classifier.
+These are multiclass GP adaptations, not exact reproductions of
+[SPE](https://arxiv.org/abs/1909.03500) or
+[SPL](https://proceedings.neurips.cc/paper/2010/file/e57c6b956a6521b28495f2886ca0977a-Paper.pdf).
+B retains the old tournament mechanism but uses the shared error-rate difficulty.
 
-Each generation logs its mean per-class OOF recall and error, adaptive class
-weights, current fitness summary, recall change from the previous generation,
-and the recall change weighted by the previous generation's weights. A
-positive previous-weighted recall delta indicates improvement in the classes
-emphasized by the preceding generation.
+## Shared controls
 
-The diagnostics are updated after every generation in `adaptive_metrics/` as
-both a CSV table and a four-panel PNG containing recall and weight heatmaps,
-fitness curves, and the previous-weighted recall delta.
+Population 100; 50 generations by default; every individual is reevaluated each generation.
+Each subset contains exactly 20 unique images from each of 10 classes. Generations 1-10
+use identical uniform sampling across paired groups. Subsequently each class supplies
+4 uniform exploration images plus 16 strategy images. A selects its other 16 uniformly.
+A class with only 20 original images always supplies all of them.
+
+Difficulty is the previous generation's OOF error rate, without min-max stretching or
+historical accumulation. Unobserved images receive their observed class mean; wholly
+unobserved classes receive zero. Confusion is still recorded but unused in sampling.
+Fitness is fixed macro recall from stratified 5-fold OOF predictions in all groups.
+
+Sampling/exploration/CV/genetic RNG streams are separated. A paired seed provides identical
+initialization and warmup, and sampler-dependent RNG consumption does not shift CV seeds
+or uniform exploration images. Final Hall-of-Fame members (up to 100) train on uniform
+balanced subsets. Assignments depend only on run seed and member slot, remain shared
+across groups, and do not change when a different member fails.
+
+## Sampling schedules
+
+C divides [0,1] error rates into five fixed-width bins per class. Bin weights are
+`1/(mean_bin_error + alpha)`, where after warmup
+`alpha = tan(pi/2 * (generation-warmup)/(total_generations-warmup))`.
+The final generation uses equal weights across nonempty bins without computing an
+infinite tangent. Capacity-constrained largest-remainder allocation distributes 16
+strategy slots; insufficient buckets redistribute their unused quota. Within each
+bucket images are uniform without replacement, not hardest-first.
+
+D expands the easy eligible fraction linearly from 0.4 at generation 11 to 1 at
+generation 40, then stays at 1. Eligible size per class is
+`min(N_class, max(20, ceil(fraction*N_class)))`. Difficulty ties are randomly broken.
+Select 16 uniformly from this pool after excluding the 4 exploration images.
+The actual subset size stays fixed. These defaults are experiment choices, not
+hyperparameters prescribed by the source papers.
 
 ## Run
 
-The Windows batch script runs SVHN and EuroSAT experiments over 30 random
-seeds. It uses 30 GP generations by default:
+Activate an environment containing the existing GP/image dependencies and supply the
+existing datasets under data/. The batch files use PYTHON_EXE if set, otherwise python.
+No training is started automatically by implementation or tests.
 
-```bat
-run.bat
+Pilot: SVHN, A/B/C/D, paired seeds 1-5, 50 generations (20 runs):
+
+```powershell
+.\run_sampling_experiments.bat
 ```
 
-Override the generation count with the first argument:
+Inspect commands without training:
 
-```bat
-run.bat 50
+```powershell
+.\run_sampling_experiments.bat --dry_run --seeds 1
 ```
 
-Update `PYTHON_EXE` in `run.bat` if the configured Conda environment is at a
-different location.
+Formal experiment, two datasets and 30 seeds:
+
+```powershell
+python run_sampling_experiments.py --datasets SVHN EuroSAT --seeds 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 --skip_completed
+```
+
+Single group:
+
+```powershell
+python main.py --dataset SVHN --sampling_group C --randomSeeds 1 --generations 50
+```
+
+Sensitivity runs must use a different output root:
+
+```powershell
+python run_sampling_experiments.py --warmup_generations 5 --output_root sampling_experiments_w5
+```
+
+run.bat [generation_count] launches the default four-group pilot. The matrix runner
+also accepts --num_processes, --exploration_samples, --spe_bins, --spl_start_fraction,
+--spl_full_generation and --ensemble_size. Direct main.py calls must run from this
+project directory; the matrix runner sets its child working directory automatically.
+
+## Outputs and resume
+
+Each run lives under sampling_experiments/<dataset>/<A|B|C|D>/seed_<seed>/:
+
+- checkpoint.pkl: version-5 checkpoint, RNG states and experiment signature.
+- run.log: training and evaluation output.
+- result.json: final metrics, per-class recall, actual ensemble size and signature.
+- metrics/run_fitness_metrics.csv and .png: class recall and fitness histories.
+- metrics/run_sampling.csv: generation/class difficulty, easy/medium/hard exposure
+  fractions, cumulative coverage, exposure spread and previous-generation overlap.
+- metrics/run_sampling.npz: labels, generations, selected_counts and preceding-generation
+  difficulty arrays. First-generation difficulty is NaN. In warmup the difficulty
+  describes the preceding table, not an active sampling bias.
+
+Overlap is sum(min(current_counts,previous_counts))/sum(current_counts), measuring
+aggregate exposure overlap rather than per-individual set intersection. Exposure bins
+are error <1/3, 1/3<=error<2/3 and error>=2/3; these differ from the five SPE bins.
+
+summary.csv at the matrix root reports means, sample standard deviations, paired
+mean/std differences versus A, paired seed counts, and actual ensemble sizes. Metrics
+use percentage points; single-run standard deviations are blank. failures.json records
+unsuccessful child runs. Summaries do not automatically select settings or declare
+statistical significance.
+
+```powershell
+python run_sampling_experiments.py --summarize_only
+```
+
+Rerunning an interrupted command resumes a matching checkpoint. --skip_completed skips
+matching results. Old, corrupt or mismatched checkpoints fail explicitly. Total generation
+budget is part of the signature because it controls the SPE schedule; changing it requires
+a new output root. Use separate roots for all sensitivity experiments.
+
+The original Hall-of-Fame policy is retained: historical scores depend on sampled subsets;
+the archive is not rescored on a common validation set. This is a shared limitation.
+Inspect actual ensemble sizes and failed evaluations alongside performance. Select
+hyperparameters on development data, not the final test set.
 
 ## Tests
 
-```bash
+```powershell
 python -m unittest discover -s tests -v
 ```
+
+Tests cover balance, uniqueness, shared exploration, SPL progression, SPE quotas,
+zero/tied difficulty, fixed fitness, four-group evolution, interrupted resume,
+ensemble assignments, diagnostics exports and paired aggregation.

@@ -22,6 +22,12 @@ log/
 pkl/
 csv/
 adaptive_metrics/
+sampling_experiments/
+/outputs*/
+/GP-FR-JRW/
+/cnn_sampling_experiment/
+*.pt
+*.pth
 *.pkl
 *.zip
 

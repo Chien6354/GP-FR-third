@@ -102,7 +102,7 @@ def save_metrics_plot(history, output_path):
         vmin=0,
         vmax=weight_limit,
     )
-    axes[0, 1].set_title("Adaptive class weights")
+    axes[0, 1].set_title("Fixed class weights (sampling experiment)")
     axes[0, 1].set_xlabel("Class")
     axes[0, 1].set_ylabel("Generation")
     axes[0, 1].set_xticks(class_labels)
@@ -114,7 +114,7 @@ def save_metrics_plot(history, output_path):
     axes[1, 0].plot(
         generations, historical_best, label="Historical best", linewidth=2, linestyle="--"
     )
-    axes[1, 0].set_title("Adaptive weighted fitness")
+    axes[1, 0].set_title("Macro recall fitness")
     axes[1, 0].set_xlabel("Generation")
     axes[1, 0].set_ylabel("Fitness")
     axes[1, 0].set_ylim(0, 1)
@@ -129,12 +129,12 @@ def save_metrics_plot(history, output_path):
     axes[1, 1].fill_between(
         generations, 0, weighted_delta, where=weighted_delta < 0, color="#c44b4b", alpha=0.3
     )
-    axes[1, 1].set_title("Recall change emphasized by previous weights")
+    axes[1, 1].set_title("Mean recall change from previous generation")
     axes[1, 1].set_xlabel("Generation")
     axes[1, 1].set_ylabel("Weighted recall delta")
     axes[1, 1].grid(alpha=0.25)
 
-    figure.suptitle("GP adaptive fitness diagnostics", fontsize=16)
+    figure.suptitle("GP sampling experiment diagnostics", fontsize=16)
     temporary_path = output_path.with_suffix(output_path.suffix + ".tmp")
     figure.savefig(temporary_path, format="png", dpi=160)
     plt.close(figure)
@@ -144,3 +144,34 @@ def save_metrics_plot(history, output_path):
 def save_metrics_artifacts(history, csv_path, plot_path):
     save_metrics_csv(history, csv_path)
     save_metrics_plot(history, plot_path)
+
+
+def save_sampling_artifacts(history, labels, output_path):
+    """Per-generation/class CSV plus lossless sample-level exposure snapshots."""
+    if not history:
+        return
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    columns = ["generation", "group", "sampling_mode", "difficulty_source_generation"]
+    columns += list(history[0]["classes"][0])
+    temporary = output_path.with_suffix(".csv.tmp")
+    with temporary.open("w", newline="", encoding="utf-8-sig") as handle:
+        writer = csv.DictWriter(handle, fieldnames=columns)
+        writer.writeheader()
+        for item in history:
+            for row in item["classes"]:
+                writer.writerow({**{key: item[key] for key in columns[:4]}, **row})
+    os.replace(temporary, output_path)
+    archive_path = output_path.with_suffix(".npz")
+    temporary_archive = archive_path.with_suffix(".npz.tmp")
+    with temporary_archive.open("wb") as handle:
+        np.savez_compressed(
+            handle, labels=np.asarray(labels),
+            generations=np.asarray([item["generation"] for item in history]),
+            selected_counts=np.asarray([item["selected_counts"] for item in history]),
+            difficulty=np.asarray([
+                np.full(len(labels), np.nan) if item["difficulty"] is None else item["difficulty"]
+                for item in history
+            ]),
+        )
+    os.replace(temporary_archive, archive_path)

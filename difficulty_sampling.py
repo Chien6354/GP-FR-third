@@ -26,7 +26,7 @@ def _normalise_with_class_mean(values, labels):
     return (values - minimum) / (maximum - minimum)
 
 
-def build_generation_difficulty(evaluation_results, labels):
+def build_generation_difficulty(evaluation_results, labels, source="error_rate"):
     """Aggregate only the current generation's out-of-fold observations."""
     labels = np.asarray(labels)
     sample_count = len(labels)
@@ -54,7 +54,17 @@ def build_generation_difficulty(evaluation_results, labels):
 
     normalised_error_rate = _normalise_with_class_mean(error_rate, labels)
     normalised_mean_confusion = _normalise_with_class_mean(mean_confusion, labels)
-    difficulty = 0.5 * normalised_error_rate + 0.5 * normalised_mean_confusion
+    if source == "error_rate":
+        # Preserve the meaning of an error rate: do not min-max stretch each generation.
+        difficulty = error_rate.copy()
+        for label in np.unique(labels):
+            mask = labels == label
+            known = difficulty[mask & observed]
+            difficulty[mask & ~observed] = float(known.mean()) if len(known) else 0.0
+    elif source == "legacy_combined":
+        difficulty = 0.5 * normalised_error_rate + 0.5 * normalised_mean_confusion
+    else:
+        raise ValueError("Unknown difficulty source")
 
     return {
         "evaluated_count": evaluated_count,

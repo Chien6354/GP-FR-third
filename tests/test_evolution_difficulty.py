@@ -11,6 +11,7 @@ import numpy as np
 from deap import base, creator, tools
 
 import evalGP_fgp
+from experiment_sampling import SamplingConfig
 
 
 class EvolutionDifficultyTests(unittest.TestCase):
@@ -34,7 +35,7 @@ class EvolutionDifficultyTests(unittest.TestCase):
         )
         difficulty_arguments = []
 
-        def sample_side_effect(sample_labels, rng, difficulty_table=None):
+        def sample_side_effect(sample_labels, rng, difficulty_table, generation, config, **kwargs):
             difficulty_arguments.append(difficulty_table)
             return fixed_indices.copy()
 
@@ -71,7 +72,7 @@ class EvolutionDifficultyTests(unittest.TestCase):
             with redirect_stdout(output):
                 with mock.patch.object(
                     evalGP_fgp,
-                    "sample_balanced_indices",
+                    "sample_experiment_indices",
                     side_effect=sample_side_effect,
                 ):
                     _, _, final_difficulty = evalGP_fgp.eaSimple(
@@ -86,6 +87,7 @@ class EvolutionDifficultyTests(unittest.TestCase):
                         halloffame=halloffame,
                         sample_labels=labels,
                         random_seed=3,
+                        sampling_config=SamplingConfig(group="B", generations=11),
                     )
             with open(checkpoint.name, "rb") as checkpoint_file:
                 checkpoint_data = pickle.load(checkpoint_file)
@@ -104,7 +106,7 @@ class EvolutionDifficultyTests(unittest.TestCase):
         self.assertIn("Generation 2: mean class OOF errors=", output.getvalue())
         np.testing.assert_allclose(checkpoint_data["mean_class_recalls"], np.full(10, 0.5))
 
-    def test_invalid_individual_is_excluded_from_adaptive_weights(self):
+    def test_fixed_macro_recall_and_invalid_individual(self):
         labels = np.repeat(
             np.arange(10), [200, 158, 126, 100, 79, 63, 50, 40, 32, 20]
         )
@@ -150,7 +152,7 @@ class EvolutionDifficultyTests(unittest.TestCase):
         try:
             with mock.patch.object(
                 evalGP_fgp,
-                "sample_balanced_indices",
+                "sample_experiment_indices",
                 return_value=fixed_indices,
             ):
                 evalGP_fgp.eaSimple(
@@ -169,8 +171,8 @@ class EvolutionDifficultyTests(unittest.TestCase):
         finally:
             os.unlink(checkpoint.name)
 
-        self.assertAlmostEqual(population[0].fitness.values[0], 0.5)
-        self.assertAlmostEqual(population[1].fitness.values[0], 0.5)
+        self.assertAlmostEqual(population[0].fitness.values[0], 0.9)
+        self.assertAlmostEqual(population[1].fitness.values[0], 0.9)
         self.assertAlmostEqual(population[2].fitness.values[0], 0.0)
 
 

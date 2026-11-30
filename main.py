@@ -1,5 +1,6 @@
 # python packages
 import argparse
+import json
 import random
 import time
 from pathlib import Path
@@ -27,6 +28,7 @@ from sklearn.ensemble import ExtraTreesClassifier
 from sklearn.linear_model import LogisticRegression
 from sklearn import preprocessing
 from difficulty_sampling import sample_balanced_indices
+from experiment_sampling import SamplingConfig, uniform_ensemble_assignment
 from gp_fitness import (
     evaluate_features_5fold,
     fit_ensemble_member_scores,
@@ -40,10 +42,10 @@ warnings.filterwarnings('ignore')
 
 parser = argparse.ArgumentParser()
 parser.add_argument(
-    "--log_file", default="log/main.log", help="log file name", type=str
+    "--log_file", default=None, help="log file name", type=str
 )
 parser.add_argument(
-    "--pkl_file", help="pkl file name", default="pkl/2215.pkl"
+    "--pkl_file", help="pkl file name", default=None
 )
 parser.add_argument(
     "--dataset",
@@ -58,15 +60,38 @@ parser.add_argument(
     "--randomSeeds", default=1, type=int
 )
 parser.add_argument(
-    "--generations", default=2, type=int,
+    "--generations", default=50, type=int,
     help="Number of GP generations"
 )
 parser.add_argument(
-    "--metrics_dir", default="adaptive_metrics", type=str,
+    "--metrics_dir", default=None, type=str,
     help="Directory for per-generation adaptive fitness CSV and plot"
 )
 
+parser.add_argument("--sampling_group", choices=list("ABCD"), default="A")
+parser.add_argument("--warmup_generations", type=int, default=10)
+parser.add_argument("--exploration_samples", type=int, default=4)
+parser.add_argument("--spe_bins", type=int, default=5)
+parser.add_argument("--spl_start_fraction", type=float, default=0.4)
+parser.add_argument("--spl_full_generation", type=int, default=40)
+parser.add_argument("--num_processes", type=int, default=1)
+parser.add_argument("--ensemble_size", type=int, default=100)
+parser.add_argument("--experiment_root", default="sampling_experiments")
+parser.add_argument("--result_file", default=None)
 opt = parser.parse_args()
+SAMPLING_CONFIG = SamplingConfig(
+    group=opt.sampling_group, warmup=opt.warmup_generations,
+    generations=opt.generations, exploration=opt.exploration_samples,
+    bins=opt.spe_bins, spl_start_fraction=opt.spl_start_fraction,
+    spl_full_generation=opt.spl_full_generation,
+)
+if opt.num_processes < 1 or not 1 <= opt.ensemble_size <= 100:
+    parser.error("num_processes must be positive and ensemble_size must be in [1,100]")
+run_dir = Path(opt.experiment_root) / opt.dataset / opt.sampling_group / f"seed_{opt.randomSeeds}"
+opt.log_file = opt.log_file or str(run_dir / "run.log")
+opt.pkl_file = opt.pkl_file or str(run_dir / "checkpoint.pkl")
+opt.metrics_dir = opt.metrics_dir or str(run_dir / "metrics")
+opt.result_file = opt.result_file or str(run_dir / "result.json")
 
 
 # Logger class remains unchanged
@@ -107,8 +132,8 @@ def create_dataset(dataset):
         test_dataset = IMBALANCEFMNIST("test", imbalance_ratio=100, root='./data/Fashion_minist')
         Is_RGB = False
         Flag =1
-    elif dataset == "SVHN" or "EuroSAT":
-        x_train = numpy.load('./data/' + dataset + '/' + dataset + '_train_data.npy ') / 255.0
+    elif dataset in ("SVHN", "EuroSAT"):
+        x_train = numpy.load('./data/' + dataset + '/' + dataset + '_train_data.npy') / 255.0
         y_train = numpy.load('./data/' + dataset + '/' + dataset + '_train_label.npy')
         x_test = numpy.load('./data/' + dataset + '/' + dataset + '_test_data.npy') / 255.0
         y_test = numpy.load('./data/' + dataset + '/' + dataset + '_test_label.npy')
@@ -120,7 +145,7 @@ def create_dataset(dataset):
             test_dataset = IMBALANCEMNIST("test", imbalance_ratio=100, root='./data/MNIST')
             Flag =1
         else:
-            x_train = numpy.load('./data/'+dataset+'/'+dataset+'_train_data.npy ') / 255.0
+            x_train = numpy.load('./data/'+dataset+'/'+dataset+'_train_data.npy') / 255.0
             y_train = numpy.load('./data/'+dataset+'/'+dataset+'_train_label.npy')
             x_test = numpy.load('./data/'+dataset+'/'+dataset+'_test_data.npy') / 255.0
             y_test = numpy.load('./data/'+dataset+'/'+dataset+'_test_label.npy')
@@ -407,17 +432,30 @@ toolbox.decorate("mutate", gp.staticLimit(key=operator.attrgetter("height"), max
 
 def GPMain(pkl_file,randomSeeds):
     random.seed(randomSeeds)
+    numpy.random.seed(randomSeeds)
+    Path(pkl_file).parent.mkdir(parents=True, exist_ok=True)
+    signature = {
+        "sampling": SAMPLING_CONFIG.signature(), "dataset": opt.dataset,
+        "seed": randomSeeds, "fitness": "fixed_macro_recall",
+        "difficulty": "previous_generation_oof_error_rate",
+        "ensemble_size": opt.ensemble_size,
+        "labels_sha256": hashlib.sha256(numpy.asarray(y_train).tobytes()).hexdigest(),
+    }
+    toolbox.experiment_signature = signature
     difficulty_table = None
     sampling_rng_state = None
     previous_class_weights = None
     previous_mean_class_recalls = None
     metrics_history = None
+    sampling_history = None
     hof = None
     try:
         with open(pkl_file, "rb") as cp_file:
             checkpoint_data = pickle.load(cp_file)
-            if checkpoint_data.get('checkpoint_version') != 4:
-                raise ValueError("Unsupported checkpoint format")
+            if checkpoint_data.get('checkpoint_version') != 5:
+                raise ValueError("Old checkpoint: use a new experiment directory (version 5 required)")
+            if checkpoint_data.get('experiment_signature') != signature:
+                raise ValueError("Checkpoint experiment configuration differs; choose another output directory")
             print("已读取")
             pop = checkpoint_data['population']
             start_gen = checkpoint_data['generation'] + 1
@@ -425,12 +463,13 @@ def GPMain(pkl_file,randomSeeds):
             previous_class_weights = checkpoint_data.get('class_weights')
             previous_mean_class_recalls = checkpoint_data.get('mean_class_recalls')
             metrics_history = checkpoint_data.get('metrics_history')
+            sampling_history = checkpoint_data.get('sampling_history')
             sampling_rng_state = checkpoint_data.get('sampling_rng_state')
             hof = checkpoint_data.get('halloffame')
             if checkpoint_data.get('random_state') is not None:
                 random.setstate(checkpoint_data['random_state'])
             print(f"Resuming from generation {start_gen}.")
-    except (FileNotFoundError, ValueError, EOFError, pickle.UnpicklingError):
+    except FileNotFoundError:
         # 如果没有找到检查点，则初始化新种群
         pop = toolbox.population(population)
         start_gen = 1
@@ -439,11 +478,11 @@ def GPMain(pkl_file,randomSeeds):
         hof = tools.HallOfFame(100)
     metrics_stem = Path(opt.log_file).stem
     metrics_dir = Path(opt.metrics_dir)
-    metrics_csv_path = str(metrics_dir / f"{metrics_stem}_adaptive_metrics.csv")
-    metrics_plot_path = str(metrics_dir / f"{metrics_stem}_adaptive_metrics.png")
-    print(f"AdaptiveMetricsCsv: {metrics_csv_path}")
-    print(f"AdaptiveMetricsPlot: {metrics_plot_path}")
-    num_processes = 1
+    metrics_csv_path = str(metrics_dir / f"{metrics_stem}_fitness_metrics.csv")
+    metrics_plot_path = str(metrics_dir / f"{metrics_stem}_fitness_metrics.png")
+    print(f"FitnessMetricsCsv: {metrics_csv_path}")
+    print(f"FitnessMetricsPlot: {metrics_plot_path}")
+    num_processes = opt.num_processes
     # pop, log, best_ind_gen = evalGP.eaSimple(pop, toolbox, cxProb, mutProb, elitismProb, generation,
     #                                          stats=mstats, halloffame=hof, verbose=True)
     with multiprocessing.Pool(processes=num_processes) as pool:
@@ -458,7 +497,10 @@ def GPMain(pkl_file,randomSeeds):
                                                   previous_mean_class_recalls=previous_mean_class_recalls,
                                                   metrics_history=metrics_history,
                                                   metrics_csv_path=metrics_csv_path,
-                                                  metrics_plot_path=metrics_plot_path)
+                                                  metrics_plot_path=metrics_plot_path,
+                                                  sampling_config=SAMPLING_CONFIG,
+                                                  sampling_history=sampling_history,
+                                                  sampling_metrics_path=str(metrics_dir / f"{metrics_stem}_sampling.csv"))
         pool.close()
         pool.join()
     return pop, hof, difficulty_table
@@ -571,16 +613,12 @@ def evalTestEnsemble(
     classes = numpy.unique(numpy.concatenate((trainLabel, testL)))
     class_to_column = {class_label: column for column, class_label in enumerate(classes)}
     ensemble_scores = numpy.zeros((len(testL), len(classes)), dtype=float)
-    sampling_rng = numpy.random.default_rng(random_seed + 1_000_003)
     valid_ensemble_size = 0
 
-    for ensemble_index, individual in enumerate(individuals[:100]):
+    for ensemble_index, individual in enumerate(individuals[:opt.ensemble_size]):
         try:
-            sample_indices = sample_balanced_indices(
-                trainLabel,
-                sampling_rng,
-                difficulty_table=difficulty_table,
-            )
+            sample_indices, classifier_seed = uniform_ensemble_assignment(
+                trainLabel, random_seed, ensemble_index)
             sample_labels = trainLabel[sample_indices]
             func = toolbox.compile(expr=individual)
             classifier_idx = individual[len(individual) - 1].value
@@ -591,7 +629,6 @@ def evalTestEnsemble(
                 func, test, range(len(testL))
             )
 
-            classifier_seed = int(sampling_rng.integers(0, 2**31 - 1))
             model_scores, model_classes = fit_ensemble_member_scores(
                 train_features,
                 sample_labels,
@@ -647,14 +684,18 @@ def evalTestEnsemble(
 
 
 if __name__ == "__main__":
+    for output_path in (opt.log_file, opt.result_file):
+        Path(output_path).parent.mkdir(parents=True, exist_ok=True)
     sys.stdout = Logger(opt.log_file, sys.stdout)
+    print(f"SamplingExperiment: {json.dumps(SAMPLING_CONFIG.signature(), sort_keys=True)}")
+    print("FitnessMode: fixed_macro_recall")
     beginTime = time.perf_counter()
     pop, hof, difficulty_table = GPMain(opt.pkl_file,opt.randomSeeds)
     endTime = time.perf_counter()
     trainTime = endTime - beginTime
 
     print(f'HistoricalHallOfFameSize: {len(hof)}')
-    print('FinalSamplingMode: final_generation_difficulty_tournament')
+    print('FinalSamplingMode: shared_uniform_balanced_per_slot')
     final_predictions, final_report, top1_accuracy, top5_accuracy, accuracy_group1, accuracy_group2, accuracy_group3, Macro_Recall, macro_f1, ensemble_size = evalTestEnsemble(
         toolbox,
         list(hof),
@@ -679,4 +720,23 @@ if __name__ == "__main__":
     print(f'EnsembleSize: {ensemble_size}')
     print('trainTime:', trainTime)
     print('testTime:', testTime)
+    result_payload = {
+        "experiment_signature": toolbox.experiment_signature,
+        "dataset": opt.dataset, "group": opt.sampling_group, "seed": opt.randomSeeds,
+        "top1_accuracy": top1_accuracy, "top5_accuracy": top5_accuracy,
+        "macro_recall": Macro_Recall, "macro_f1": macro_f1,
+        "head_accuracy": accuracy_group1, "middle_accuracy": accuracy_group2,
+        "tail_accuracy": accuracy_group3, "ensemble_size": ensemble_size,
+        "requested_ensemble_size": opt.ensemble_size,
+        "class_recall": {
+            str(int(label)): float(numpy.mean(final_predictions[y_test == label] == label))
+            for label in numpy.unique(y_test)
+        },
+        "train_seconds": trainTime, "test_seconds": testTime,
+    }
+    result_path = Path(opt.result_file)
+    temporary_path = result_path.with_suffix(".json.tmp")
+    temporary_path.write_text(json.dumps(result_payload, indent=2), encoding="utf-8")
+    temporary_path.replace(result_path)
+    print(f"ResultJson: {result_path}")
     print('End')

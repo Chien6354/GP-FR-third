@@ -5,13 +5,10 @@ from collections import defaultdict
 import saveFile
 import math
 import numpy
-from difficulty_sampling import (
-    RANDOM_SAMPLING_GENERATIONS,
-    build_generation_difficulty,
-    sample_balanced_indices,
-)
-from gp_fitness import adaptive_class_weights, adaptive_weighted_fitness
+from difficulty_sampling import build_generation_difficulty
+from gp_fitness import adaptive_weighted_fitness
 from evolution_metrics import save_metrics_artifacts
+from experiment_sampling import SamplingConfig, sample_experiment_indices, sampling_diagnostics
 
 def pop_compare(ind1, ind2):
     # List all available primitive types in each individual
@@ -75,6 +72,9 @@ def eaSimple(
     metrics_history=None,
     metrics_csv_path=None,
     metrics_plot_path=None,
+    sampling_config=None,
+    sampling_history=None,
+    sampling_metrics_path=None,
 ):
     if halloffame is None:
         halloffame = tools.HallOfFame(100)
@@ -82,6 +82,14 @@ def eaSimple(
         raise ValueError("sample_labels are required for balanced GP evaluation")
     if metrics_history is None:
         metrics_history = []
+    if sampling_config is None:
+        sampling_config = SamplingConfig(generations=ngen)
+    if sampling_history is None:
+        sampling_history = []
+    cumulative_counts = numpy.zeros(len(sample_labels), dtype=numpy.int64)
+    for item in sampling_history:
+        cumulative_counts += item["selected_counts"]
+    previous_counts = sampling_history[-1]["selected_counts"] if sampling_history else None
 
     sampling_rng = numpy.random.default_rng(random_seed)
     if sampling_rng_state is not None:
@@ -89,7 +97,7 @@ def eaSimple(
 
     # Checkpoints contain the evaluated previous generation. Reproduce once
     # before evaluating the requested resume generation.
-    if start_gen > 1:
+    if 1 < start_gen <= ngen:
         population[:] = _next_generation(
             population, toolbox, cxpb, mutpb, elitpb
         )
@@ -98,21 +106,43 @@ def eaSimple(
     for gen in range(start_gen, ngen + 1):
         active_difficulty = (
             difficulty_table
-            if gen > RANDOM_SAMPLING_GENERATIONS
+            if gen > sampling_config.warmup
             else None
         )
-        sampling_mode = "difficulty tournament" if active_difficulty is not None else "uniform"
+        sampling_mode = sampling_config.group if active_difficulty is not None else "uniform"
+        if sampling_config.group == "A":
+            sampling_mode = "uniform"
         print(f"Generation {gen}: {sampling_mode} balanced sampling")
 
         evaluation_tasks = []
+        selected_counts = numpy.zeros(len(sample_labels), dtype=numpy.int64)
         for individual in population:
-            sample_indices = sample_balanced_indices(
+            # Consume a fixed number of parent RNG draws irrespective of group.
+            local_seeds = sampling_rng.integers(0, 2**31 - 1, size=3)
+            sample_indices = sample_experiment_indices(
                 sample_labels,
-                sampling_rng,
-                difficulty_table=active_difficulty,
+                numpy.random.default_rng(int(local_seeds[0])),
+                active_difficulty,
+                gen,
+                sampling_config,
+                exploration_rng=numpy.random.default_rng(int(local_seeds[1])),
             )
-            cv_seed = int(sampling_rng.integers(0, 2**31 - 1))
+            numpy.add.at(selected_counts, sample_indices, 1)
+            cv_seed = int(local_seeds[2])
             evaluation_tasks.append((individual, sample_indices, cv_seed))
+
+        source_difficulty = None if difficulty_table is None else difficulty_table["difficulty"].copy()
+        cumulative_counts += selected_counts
+        sampling_history.append({
+            "generation": gen, "group": sampling_config.group,
+            "sampling_mode": sampling_mode,
+            "difficulty_source_generation": gen - 1 if source_difficulty is not None else None,
+            "selected_counts": selected_counts,
+            "difficulty": source_difficulty,
+            "classes": sampling_diagnostics(sample_labels, selected_counts, source_difficulty,
+                                            previous_counts, cumulative_counts),
+        })
+        previous_counts = selected_counts
 
         evaluation_results = list(toolbox.map(toolbox.evaluate, evaluation_tasks))
         class_count = len(numpy.unique(sample_labels))
@@ -125,9 +155,8 @@ def eaSimple(
             mean_class_recalls = numpy.mean(valid_class_recalls, axis=0)
         else:
             mean_class_recalls = numpy.zeros(class_count, dtype=float)
-        class_weights = adaptive_class_weights(
-            valid_class_recalls, class_count
-        )
+        # Fixed macro recall in every group; sampling is the only treatment.
+        class_weights = numpy.full(class_count, 1.0 / class_count)
         for individual, result in zip(population, evaluation_results):
             if result["valid"]:
                 fitness = adaptive_weighted_fitness(
@@ -170,7 +199,7 @@ def eaSimple(
             f"mean difficulty={numpy.mean(difficulty_table['difficulty']):.6f}"
         )
         print(
-            f"Generation {gen}: adaptive class weights="
+            f"Generation {gen}: fixed class weights="
             f"{numpy.round(class_weights, 6).tolist()}, "
             f"valid individuals={len(valid_class_recalls)}/{len(population)}"
         )
@@ -228,7 +257,9 @@ def eaSimple(
         })
 
         checkpoint_data = {
-            "checkpoint_version": 4,
+            "checkpoint_version": 5,
+            "experiment_signature": getattr(toolbox, "experiment_signature", None),
+            "sampling_history": sampling_history,
             "population": population,
             "generation": gen,
             "best_ind_gen": best_ind_gen,
@@ -250,6 +281,9 @@ def eaSimple(
                 )
             except Exception as exc:
                 print(f"Generation {gen}: adaptive metrics export failed: {exc}")
+        if sampling_metrics_path is not None:
+            from evolution_metrics import save_sampling_artifacts
+            save_sampling_artifacts(sampling_history, sample_labels, sampling_metrics_path)
 
         previous_class_weights = class_weights.copy()
         previous_mean_class_recalls = mean_class_recalls.copy()

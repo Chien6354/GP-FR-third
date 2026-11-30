@@ -71,7 +71,7 @@ class DifficultySamplingTests(unittest.TestCase):
         np.testing.assert_allclose(
             table["mean_confusion"][:3], [0.6, 0.2, 0.6]
         )
-        np.testing.assert_allclose(table["difficulty"], [0.75, 0.0, 1.0, 1.0])
+        np.testing.assert_allclose(table["difficulty"], [0.5, 0.0, 1.0, 1.0])
 
     def test_new_generation_does_not_accumulate_old_counts(self):
         labels = np.array([0, 0])
