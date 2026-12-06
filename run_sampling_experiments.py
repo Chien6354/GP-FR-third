@@ -48,7 +48,7 @@ def summarize(root):
 def _main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--datasets", nargs="+", default=["cifar10"])
-    parser.add_argument("--groups", nargs="+", choices=list("ABCD"), default=list("ABCD"))
+    parser.add_argument("--groups", nargs="+", choices=list("ABCDEF"), default=list("ABCD"))
     parser.add_argument("--seeds", nargs="+", type=int, default=list(range(1, 6)))
     parser.add_argument("--generations", type=int, default=50)
     parser.add_argument("--warmup_generations", type=int, default=10)
@@ -56,6 +56,9 @@ def _main():
     parser.add_argument("--spe_bins", type=int, default=5)
     parser.add_argument("--spl_start_fraction", type=float, default=0.4)
     parser.add_argument("--spl_full_generation", type=int, default=40)
+    parser.add_argument("--quota_strength", type=float, default=0.3)
+    parser.add_argument("--quota_ema", type=float, default=0.2)
+    parser.add_argument("--tail_floor", type=int, default=20)
     parser.add_argument("--num_processes", type=int, default=10)
     parser.add_argument("--ensemble_size", type=int, default=100)
     parser.add_argument("--output_root", default="sampling_experiments")
@@ -79,7 +82,8 @@ def _main():
     configuration = dict(warmup=args.warmup_generations, generations=args.generations,
                          exploration=args.exploration_samples, bins=args.spe_bins,
                          spl_start_fraction=args.spl_start_fraction,
-                         spl_full_generation=args.spl_full_generation)
+                         spl_full_generation=args.spl_full_generation,
+                         quota_strength=args.quota_strength, quota_ema=args.quota_ema, tail_floor=args.tail_floor)
     for group in args.groups:
         SamplingConfig(group=group, **configuration)
     failures = []
@@ -101,7 +105,8 @@ def _main():
                            "--sampling_group", group, "--randomSeeds", str(seed),
                            "--experiment_root", str(root)]
                 for name in ("generations", "warmup_generations", "exploration_samples", "spe_bins",
-                             "spl_start_fraction", "spl_full_generation", "num_processes", "ensemble_size"):
+                             "spl_start_fraction", "spl_full_generation", "num_processes", "ensemble_size",
+                             "quota_strength", "quota_ema", "tail_floor"):
                     command += ["--" + name, str(getattr(args, name))]
                 print(subprocess.list2cmdline(command), flush=True)
                 if not args.dry_run:

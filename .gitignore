@@ -23,6 +23,8 @@ pkl/
 csv/
 adaptive_metrics/
 sampling_experiments/
+/sampling_experiments_*/
+/quota_experiments/
 /outputs*/
 /GP-FR-JRW/
 /cnn_sampling_experiment/

@@ -69,12 +69,15 @@ parser.add_argument(
     help="Directory for per-generation adaptive fitness CSV and plot"
 )
 
-parser.add_argument("--sampling_group", choices=list("ABCD"), default="A")
+parser.add_argument("--sampling_group", choices=list("ABCDEF"), default="A")
 parser.add_argument("--warmup_generations", type=int, default=10)
 parser.add_argument("--exploration_samples", type=int, default=4)
 parser.add_argument("--spe_bins", type=int, default=5)
 parser.add_argument("--spl_start_fraction", type=float, default=0.4)
 parser.add_argument("--spl_full_generation", type=int, default=40)
+parser.add_argument("--quota_strength", type=float, default=0.3)
+parser.add_argument("--quota_ema", type=float, default=0.2)
+parser.add_argument("--tail_floor", type=int, default=20)
 parser.add_argument("--num_processes", type=int, default=10)
 parser.add_argument("--ensemble_size", type=int, default=100)
 parser.add_argument("--experiment_root", default="sampling_experiments")
@@ -85,6 +88,7 @@ SAMPLING_CONFIG = SamplingConfig(
     generations=opt.generations, exploration=opt.exploration_samples,
     bins=opt.spe_bins, spl_start_fraction=opt.spl_start_fraction,
     spl_full_generation=opt.spl_full_generation,
+    quota_strength=opt.quota_strength, quota_ema=opt.quota_ema, tail_floor=opt.tail_floor,
 )
 if opt.num_processes < 1 or not 1 <= opt.ensemble_size <= 100:
     parser.error("num_processes must be positive and ensemble_size must be in [1,100]")
@@ -449,6 +453,7 @@ def GPMain(pkl_file,randomSeeds):
     previous_mean_class_recalls = None
     metrics_history = None
     sampling_history = None
+    class_difficulty_ema = None
     hof = None
     try:
         with open(pkl_file, "rb") as cp_file:
@@ -465,6 +470,7 @@ def GPMain(pkl_file,randomSeeds):
             previous_mean_class_recalls = checkpoint_data.get('mean_class_recalls')
             metrics_history = checkpoint_data.get('metrics_history')
             sampling_history = checkpoint_data.get('sampling_history')
+            class_difficulty_ema = checkpoint_data.get('class_difficulty_ema')
             sampling_rng_state = checkpoint_data.get('sampling_rng_state')
             hof = checkpoint_data.get('halloffame')
             if checkpoint_data.get('random_state') is not None:
@@ -501,6 +507,7 @@ def GPMain(pkl_file,randomSeeds):
                                                   metrics_plot_path=metrics_plot_path,
                                                   sampling_config=SAMPLING_CONFIG,
                                                   sampling_history=sampling_history,
+                                                  class_difficulty_ema=class_difficulty_ema,
                                                   sampling_metrics_path=str(metrics_dir / f"{metrics_stem}_sampling.csv"))
         pool.close()
         pool.join()

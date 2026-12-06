@@ -153,7 +153,7 @@ def save_sampling_artifacts(history, labels, output_path):
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     columns = ["generation", "group", "sampling_mode", "difficulty_source_generation"]
-    columns += list(history[0]["classes"][0])
+    columns += list(dict.fromkeys(key for item in history for row in item["classes"] for key in row))
     temporary = output_path.with_suffix(".csv.tmp")
     with temporary.open("w", newline="", encoding="utf-8-sig") as handle:
         writer = csv.DictWriter(handle, fieldnames=columns)
@@ -169,6 +169,7 @@ def save_sampling_artifacts(history, labels, output_path):
             handle, labels=np.asarray(labels),
             generations=np.asarray([item["generation"] for item in history]),
             selected_counts=np.asarray([item["selected_counts"] for item in history]),
+            class_quotas=np.asarray([item.get("class_quotas", np.full(len(np.unique(labels)), 20)) for item in history]),
             difficulty=np.asarray([
                 np.full(len(labels), np.nan) if item["difficulty"] is None else item["difficulty"]
                 for item in history

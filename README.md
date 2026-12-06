@@ -160,6 +160,57 @@ the archive is not rescored on a common validation set. This is a shared limitat
 Inspect actual ensemble sizes and failed evaluations alongside performance. Select
 hyperparameters on development data, not the final test set.
 
+## Follow-up: class quotas and random-exploration ablation
+
+The original A-D definitions and checkpoint signatures remain compatible. New quota
+groups retain exactly 200 distinct images per individual and fixed Macro Recall fitness:
+
+- E: after the same warmup, mix equal class probability with probability proportional
+  to sqrt(original class count). This is a static, mildly nonuniform quota control.
+- F: after warmup, mix equal class probability with smoothed previous-generation
+  class OOF error. Images within each class are uniform, not hard-mined. This is an
+  operational training-performance proxy, not a claim to measure intrinsic difficulty
+  or a reproduction of CDB-S's independent balanced validation protocol.
+
+`--quota_strength 0.3` is the mixing coefficient; zero recovers equal 20/class.
+`--quota_ema 0.2` updates F's error signal: new = 0.8*previous + 0.2*current error.
+Quotas use only preceding generations, never test labels/results. Cap each quota by
+available original images; retain at least five/class for 5-fold CV and at least
+`--tail_floor 20` for each of the original three smallest classes. Redistribute and
+round quotas to exactly 200. A protected tail class may still receive more than its
+floor if data permits. These are explicit pilot settings, not validated optimums.
+Final classifier training stays uniform 20/class to isolate evolution-time sampling.
+
+```powershell
+.\run\A_quota_baseline.bat
+.\run\E_static_quota.bat
+.\run\F_adaptive_quota.bat
+```
+
+Outputs share `quota_experiments/` so its summary provides paired E/F versus A.
+Actual per-generation quotas and the allocation error signal are recorded in the
+sampling CSV; NPZ files also contain `class_quotas`. F checkpoints retain the EMA.
+Changing quota settings requires a new output root. The original historical-score
+Hall-of-Fame selection limitation is retained and shared, not silently changed.
+
+Test whether the four uniform samples help in B using a fresh matched control:
+
+```powershell
+.\run\B_with_random.bat
+.\run\B_no_random.bat
+python compare_random_exploration.py
+```
+
+B4 uses 4 uniform + 16 tournament samples; B0 uses 0 uniform + 20 tournament samples.
+They share uniform warmup, seeds, CV seeds, total sample count, fitness, final per-slot
+training assignments and classifiers. Run both with the same code/environment/options.
+Results go to separate roots; the comparison CSV reports Top1/head/tail/middle means,
+paired B4-B0 differences, standard deviations and win counts. Positive differences favor
+random exploration. This tests B only and cannot establish the same benefit for C/D.
+To reuse old B results for an exploratory comparison, pass
+`--baseline_root sampling_experiments`; a fresh B4 rerun is preferred for causal comparison.
+The comparison rejects incompatible configurations and missing final ensemble members.
+
 ## Tests
 
 ```powershell

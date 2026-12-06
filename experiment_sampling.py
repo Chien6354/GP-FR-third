@@ -1,4 +1,4 @@
-"""Controlled A/B/C/D sampling experiments (multiclass adaptations of SPE/SPL)."""
+"""Controlled A-F sampling experiments and class-quota follow-ups."""
 from dataclasses import asdict, dataclass
 
 import numpy as np
@@ -15,10 +15,15 @@ class SamplingConfig:
     bins: int = 5
     spl_start_fraction: float = 0.4
     spl_full_generation: int = 40
+    quota_strength: float = 0.3
+    quota_ema: float = 0.2
+    tail_floor: int = 20
 
     def __post_init__(self):
-        if self.group not in "ABCD" or len(self.group) != 1:
-            raise ValueError("Sampling group must be A, B, C or D")
+        if self.group not in "ABCDEF" or len(self.group) != 1:
+            raise ValueError("Sampling group must be A through F")
+        if not 0 <= self.quota_strength <= 1 or not 0 < self.quota_ema <= 1 or self.tail_floor < 5:
+            raise ValueError("Invalid quota strength, EMA or tail floor")
         if self.warmup < 0 or self.generations < 1:
             raise ValueError("Invalid generation counts")
         if not 0 <= self.exploration <= 20 or self.bins < 1:
@@ -29,7 +34,53 @@ class SamplingConfig:
             raise ValueError("SPL full generation must follow its first active generation")
 
     def signature(self):
-        return asdict(self)
+        result = asdict(self)
+        if self.group in "ABCD":
+            for key in ("quota_strength", "quota_ema", "tail_floor"):
+                result.pop(key)  # Preserve existing checkpoints/result signatures.
+        return result
+
+
+def class_quotas(labels, generation, config, class_difficulty=None):
+    classes, counts = np.unique(labels, return_counts=True)
+    if len(classes) != 10 or np.any(counts < 20):
+        raise ValueError("Expected ten classes with at least 20 images each")
+    if config.group not in "EF" or generation <= config.warmup:
+        return np.full(10, 20, dtype=int)
+    weights = np.sqrt(counts.astype(float)) if config.group == "E" else (
+        np.ones(10) if class_difficulty is None else np.asarray(class_difficulty, dtype=float))
+    if weights.shape != (10,) or not np.all(np.isfinite(weights)) or np.any(weights < 0):
+        raise ValueError("Class difficulty must contain ten finite nonnegative values")
+    if weights.sum() == 0:
+        weights = np.ones(10)
+    probabilities = (1 - config.quota_strength) / 10 + config.quota_strength * weights / weights.sum()
+    # Reserve a CV-compatible minimum per class and protect original tail classes.
+    lower = np.full(10, 5, dtype=int)
+    tail_positions = np.argsort(counts, kind="stable")[:3]
+    lower[tail_positions] = config.tail_floor
+    if np.any(lower > counts) or lower.sum() > 200:
+        raise ValueError("Tail floor cannot be satisfied within the data/budget")
+    # Project probabilities to a bounded 200-image allocation, then round exactly.
+    lo, hi = 0.0, 1.0
+    while np.clip(hi * probabilities, lower, counts).sum() < 200:
+        hi *= 2
+    for _ in range(80):
+        mid = (lo + hi) / 2
+        if np.clip(mid * probabilities, lower, counts).sum() < 200:
+            lo = mid
+        else:
+            hi = mid
+    desired = np.clip(hi * probabilities, lower, counts)
+    quotas = np.floor(desired + 1e-10).astype(int)
+    remaining = 200 - quotas.sum()
+    order = np.argsort(-(desired - quotas), kind="stable")
+    for index in order:
+        if remaining and quotas[index] < counts[index]:
+            quotas[index] += 1
+            remaining -= 1
+    if remaining or quotas.sum() != 200:
+        raise RuntimeError("Cannot allocate exactly 200 images")
+    return quotas
 
 
 def spl_fraction(generation, config):
@@ -91,8 +142,17 @@ def spe_pick(remaining, difficulty, rng, count, alpha, bins):
 
 
 def sample_experiment_indices(labels, rng, difficulty_table, generation, config,
-                              exploration_rng=None):
-    """20/class; four uniform exploration samples and 16 strategy samples by default."""
+                              exploration_rng=None, class_difficulty=None):
+    """A-D: 20/class; E/F: bounded class quotas with a 200-image total."""
+    if config.group in "EF" and generation > config.warmup:
+        labels = np.asarray(labels)
+        quotas = class_quotas(labels, generation, config, class_difficulty)
+        selected = np.concatenate([
+            rng.choice(np.flatnonzero(labels == label), size=int(count), replace=False)
+            for label, count in zip(np.unique(labels), quotas)
+        ])
+        rng.shuffle(selected)
+        return selected
     if generation <= config.warmup or difficulty_table is None:
         return sample_balanced_indices(labels, rng, difficulty_table=None)
     labels = np.asarray(labels)
