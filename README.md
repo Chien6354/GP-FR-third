@@ -187,6 +187,16 @@ Final classifier training stays uniform 20/class to isolate evolution-time sampl
 .\run\F_adaptive_quota.bat
 ```
 
+Run A, E, F and B without random exploration sequentially with one launcher:
+
+```powershell
+.\run\run_followup.bat
+```
+
+It forwards extra arguments (for example `--dry_run`), retains each group's output
+root and defaults, and stops if any group fails or is interrupted. Completed runs
+are skipped by default. This launcher does not rerun B with four random samples.
+
 Outputs share `quota_experiments/` so its summary provides paired E/F versus A.
 Actual per-generation quotas and the allocation error signal are recorded in the
 sampling CSV; NPZ files also contain `class_quotas`. F checkpoints retain the EMA.
