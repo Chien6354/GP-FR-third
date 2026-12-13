@@ -166,6 +166,8 @@ class EvolutionIntegrationTests(unittest.TestCase):
         kwargs = {}
         if checkpoint:
             population = checkpoint["population"]
+            kwargs["class_error_totals"] = checkpoint.get("class_error_totals")
+            kwargs["class_seen_totals"] = checkpoint.get("class_seen_totals")
             random.setstate(checkpoint["random_state"])
             for target, source in [("difficulty_table", "difficulty_table"),
                     ("sampling_rng_state", "sampling_rng_state"),

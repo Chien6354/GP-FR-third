@@ -35,9 +35,11 @@ class SamplingConfig:
 
     def signature(self):
         result = asdict(self)
-        if self.group in "ABCD":
+        if self.group in "ABCDF":
             for key in ("quota_strength", "quota_ema", "tail_floor"):
                 result.pop(key)  # Preserve existing checkpoints/result signatures.
+        if self.group == "F":
+            result["quota_rule"] = "cumulative_oof_error_proportional_v2"
         return result
 
 
@@ -53,13 +55,23 @@ def class_quotas(labels, generation, config, class_difficulty=None):
         raise ValueError("Class difficulty must contain ten finite nonnegative values")
     if weights.sum() == 0:
         weights = np.ones(10)
-    probabilities = (1 - config.quota_strength) / 10 + config.quota_strength * weights / weights.sum()
+    probabilities = weights / weights.sum()
+    if config.group == "E":
+        probabilities = (1 - config.quota_strength) / 10 + config.quota_strength * probabilities
     # Reserve a CV-compatible minimum per class and protect original tail classes.
     lower = np.full(10, 5, dtype=int)
     tail_positions = np.argsort(counts, kind="stable")[:3]
-    lower[tail_positions] = config.tail_floor
+    if config.group == "E":
+        lower[tail_positions] = config.tail_floor
     if np.any(lower > counts) or lower.sum() > 200:
         raise ValueError("Tail floor cannot be satisfied within the data/budget")
+    # If all positive-error classes hit capacity, distribute the remaining budget
+    # uniformly among zero-error classes. Avoid an unbounded scale search.
+    positive = probabilities > 0
+    if np.where(positive, counts, lower).sum() < 200:
+        lower[positive] = counts[positive]
+        probabilities = (~positive).astype(float)
+        probabilities /= probabilities.sum()
     # Project probabilities to a bounded 200-image allocation, then round exactly.
     lo, hi = 0.0, 1.0
     while np.clip(hi * probabilities, lower, counts).sum() < 200:
@@ -81,6 +93,22 @@ def class_quotas(labels, generation, config, class_difficulty=None):
     if remaining or quotas.sum() != 200:
         raise RuntimeError("Cannot allocate exactly 200 images")
     return quotas
+
+
+def accumulate_class_errors(labels, evaluation_results, errors, seen):
+    """Count valid OOF prediction events, including repeat observations of images."""
+    labels = np.asarray(labels)
+    classes = np.unique(labels)
+    for result in evaluation_results:
+        if not result.get("valid", False):
+            continue
+        indices = np.asarray(result["sample_indices"], dtype=int)
+        wrong = np.asarray(result["errors"], dtype=int)
+        if indices.shape != wrong.shape or np.any((wrong != 0) & (wrong != 1)):
+            raise ValueError("Expected one binary OOF error per selected image")
+        positions = np.searchsorted(classes, labels[indices])
+        np.add.at(seen, positions, 1)
+        np.add.at(errors, positions, wrong)
 
 
 def spl_fraction(generation, config):

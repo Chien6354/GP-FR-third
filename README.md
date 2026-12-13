@@ -167,18 +167,24 @@ groups retain exactly 200 distinct images per individual and fixed Macro Recall 
 
 - E: after the same warmup, mix equal class probability with probability proportional
   to sqrt(original class count). This is a static, mildly nonuniform quota control.
-- F: after warmup, mix equal class probability with smoothed previous-generation
-  class OOF error. Images within each class are uniform, not hard-mined. This is an
+- F v2: after warmup, use cumulative OOF errors / cumulative OOF predictions for
+  each class, directly proportional to its error rate. No EMA and no uniform mixture.
+  Images within each class are uniform, not hard-mined. This is an
   operational training-performance proxy, not a claim to measure intrinsic difficulty
   or a reproduction of CDB-S's independent balanced validation protocol.
 
-`--quota_strength 0.3` is the mixing coefficient; zero recovers equal 20/class.
-`--quota_ema 0.2` updates F's error signal: new = 0.8*previous + 0.2*current error.
-Quotas use only preceding generations, never test labels/results. Cap each quota by
-available original images; retain at least five/class for 5-fold CV and at least
-`--tail_floor 20` for each of the original three smallest classes. Redistribute and
-round quotas to exactly 200. A protected tail class may still receive more than its
-floor if data permits. These are explicit pilot settings, not validated optimums.
+`--quota_strength 0.3` and `--tail_floor 20` apply to E only. F ignores these
+settings and the legacy `--quota_ema` option; none is a tuning parameter of F v2.
+F records all valid OOF prediction events from generation 1 onward, including
+repeated observations of images. Generation g uses counts through g-1, never test
+labels/results. Its unconstrained quota is 200 * class_error_rate / sum(error_rates).
+Both groups cap quotas by available images and keep five/class for 5-fold CV.
+Only E protects the three original tail classes at 20; F has no tail-specific floor.
+Rescale with bounds, floor to integers, then give leftover slots to the largest
+fractional remainders so the total is exactly 200. If all error rates are zero,
+use equal quotas; if positive-error classes fill up, distribute leftover capacity
+uniformly across the zero-error classes. The original ten-generation uniform
+warmup remains. F does not artificially expand near-equal error rates.
 Final classifier training stays uniform 20/class to isolate evolution-time sampling.
 
 ```powershell
@@ -197,9 +203,14 @@ It forwards extra arguments (for example `--dry_run`), retains each group's outp
 root and defaults, and stops if any group fails or is interrupted. Completed runs
 are skipped by default. This launcher does not rerun B with four random samples.
 
-Outputs share `quota_experiments/` so its summary provides paired E/F versus A.
+E and A share `quota_experiments/`. F v2 saves to `quota_experiments_F_cumulative/`
+to preserve old F results. Its signature includes a v2 quota rule, so old results
+cannot be skipped as completed v2 runs and old checkpoints cannot be resumed as v2.
 Actual per-generation quotas and the allocation error signal are recorded in the
-sampling CSV; NPZ files also contain `class_quotas`. F checkpoints retain the EMA.
+sampling CSV; NPZ files also contain `class_quotas`. F checkpoints retain exact
+cumulative error/seen totals. CSV fields `allocation_cumulative_error_rate`,
+`allocation_error_total`, and `allocation_seen_total` describe the state BEFORE
+sampling that generation; checkpoint counts include the completed generation.
 Changing quota settings requires a new output root. The original historical-score
 Hall-of-Fame selection limitation is retained and shared, not silently changed.
 

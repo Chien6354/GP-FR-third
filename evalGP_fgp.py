@@ -10,7 +10,7 @@ import numpy
 from difficulty_sampling import build_generation_difficulty
 from gp_fitness import adaptive_weighted_fitness
 from evolution_metrics import save_metrics_artifacts
-from experiment_sampling import SamplingConfig, sample_experiment_indices, sampling_diagnostics, class_quotas
+from experiment_sampling import SamplingConfig, sample_experiment_indices, sampling_diagnostics, class_quotas, accumulate_class_errors
 
 
 def save_checkpoint(payload, path):
@@ -89,6 +89,8 @@ def eaSimple(
     sampling_history=None,
     sampling_metrics_path=None,
     class_difficulty_ema=None,
+    class_error_totals=None,
+    class_seen_totals=None,
 ):
     if halloffame is None:
         halloffame = tools.HallOfFame(100)
@@ -100,7 +102,12 @@ def eaSimple(
         sampling_config = SamplingConfig(generations=ngen)
     if sampling_history is None:
         sampling_history = []
-    if class_difficulty_ema is None:
+    class_count = len(numpy.unique(sample_labels))
+    if sampling_config.group == "F" and start_gen > 1 and (class_error_totals is None or class_seen_totals is None):
+        raise ValueError("F v2 requires cumulative OOF counts; start in a new output directory")
+    class_error_totals = numpy.zeros(class_count, dtype=numpy.int64) if class_error_totals is None else numpy.asarray(class_error_totals, dtype=numpy.int64).copy()
+    class_seen_totals = numpy.zeros(class_count, dtype=numpy.int64) if class_seen_totals is None else numpy.asarray(class_seen_totals, dtype=numpy.int64).copy()
+    if sampling_config.group != "F" and class_difficulty_ema is None:
         for item in metrics_history:
             if item.get("valid_individuals", 1) == 0:
                 continue
@@ -136,7 +143,10 @@ def eaSimple(
         print(f"Generation {gen}: {sampling_mode} balanced sampling")
 
         evaluation_tasks = []
-        quotas = class_quotas(sample_labels, gen, sampling_config, class_difficulty_ema)
+        cumulative_error_rate = numpy.divide(class_error_totals, class_seen_totals,
+            out=numpy.zeros(class_count, dtype=float), where=class_seen_totals > 0)
+        allocation_signal = cumulative_error_rate if sampling_config.group == "F" else class_difficulty_ema
+        quotas = class_quotas(sample_labels, gen, sampling_config, allocation_signal)
         selected_counts = numpy.zeros(len(sample_labels), dtype=numpy.int64)
         for individual in population:
             # Consume a fixed number of parent RNG draws irrespective of group.
@@ -148,7 +158,7 @@ def eaSimple(
                 gen,
                 sampling_config,
                 exploration_rng=numpy.random.default_rng(int(local_seeds[1])),
-                class_difficulty=class_difficulty_ema,
+                class_difficulty=allocation_signal,
             )
             numpy.add.at(selected_counts, sample_indices, 1)
             cv_seed = int(local_seeds[2])
@@ -168,10 +178,16 @@ def eaSimple(
         })
         for index, row in enumerate(sampling_history[-1]["classes"]):
             row["quota_per_individual"] = int(quotas[index])
-            row["allocation_error_ema"] = None if class_difficulty_ema is None else float(class_difficulty_ema[index])
+            if sampling_config.group == "F":
+                row["allocation_cumulative_error_rate"] = float(cumulative_error_rate[index]) if class_seen_totals[index] else None
+                row["allocation_error_total"] = int(class_error_totals[index])
+                row["allocation_seen_total"] = int(class_seen_totals[index])
+            else:
+                row["allocation_error_ema"] = None if class_difficulty_ema is None else float(class_difficulty_ema[index])
         previous_counts = selected_counts
 
         evaluation_results = list(toolbox.map(toolbox.evaluate, evaluation_tasks))
+        accumulate_class_errors(sample_labels, evaluation_results, class_error_totals, class_seen_totals)
         class_count = len(numpy.unique(sample_labels))
         valid_class_recalls = [
             result["class_recalls"]
@@ -181,8 +197,9 @@ def eaSimple(
         if valid_class_recalls:
             mean_class_recalls = numpy.mean(valid_class_recalls, axis=0)
             error = 1 - mean_class_recalls
-            class_difficulty_ema = error if class_difficulty_ema is None else (
-                (1 - sampling_config.quota_ema) * class_difficulty_ema + sampling_config.quota_ema * error)
+            if sampling_config.group != "F":
+                class_difficulty_ema = error if class_difficulty_ema is None else (
+                    (1 - sampling_config.quota_ema) * class_difficulty_ema + sampling_config.quota_ema * error)
         else:
             mean_class_recalls = numpy.zeros(class_count, dtype=float)
         # Fixed macro recall in every group; sampling is the only treatment.
@@ -291,6 +308,8 @@ def eaSimple(
             "experiment_signature": getattr(toolbox, "experiment_signature", None),
             "sampling_history": sampling_history,
             "class_difficulty_ema": class_difficulty_ema,
+            "class_error_totals": class_error_totals.copy(),
+            "class_seen_totals": class_seen_totals.copy(),
             "population": population,
             "generation": gen,
             "best_ind_gen": best_ind_gen,

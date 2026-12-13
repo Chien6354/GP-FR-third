@@ -75,9 +75,9 @@ parser.add_argument("--exploration_samples", type=int, default=4)
 parser.add_argument("--spe_bins", type=int, default=5)
 parser.add_argument("--spl_start_fraction", type=float, default=0.4)
 parser.add_argument("--spl_full_generation", type=int, default=40)
-parser.add_argument("--quota_strength", type=float, default=0.3)
-parser.add_argument("--quota_ema", type=float, default=0.2)
-parser.add_argument("--tail_floor", type=int, default=20)
+parser.add_argument("--quota_strength", type=float, default=0.3, help="E only; ignored by F v2")
+parser.add_argument("--quota_ema", type=float, default=0.2, help="Legacy diagnostics only; ignored by F v2")
+parser.add_argument("--tail_floor", type=int, default=20, help="E only; F v2 uses a five-fold minimum of 5")
 parser.add_argument("--num_processes", type=int, default=10)
 parser.add_argument("--ensemble_size", type=int, default=100)
 parser.add_argument("--experiment_root", default="sampling_experiments")
@@ -442,7 +442,7 @@ def GPMain(pkl_file,randomSeeds):
     signature = {
         "sampling": SAMPLING_CONFIG.signature(), "dataset": opt.dataset,
         "seed": randomSeeds, "fitness": "fixed_macro_recall",
-        "difficulty": "previous_generation_oof_error_rate",
+        "difficulty": "cumulative_class_oof_error_rate" if SAMPLING_CONFIG.group == "F" else "previous_generation_oof_error_rate",
         "ensemble_size": opt.ensemble_size,
         "labels_sha256": hashlib.sha256(numpy.asarray(y_train).tobytes()).hexdigest(),
     }
@@ -454,6 +454,8 @@ def GPMain(pkl_file,randomSeeds):
     metrics_history = None
     sampling_history = None
     class_difficulty_ema = None
+    class_error_totals = None
+    class_seen_totals = None
     hof = None
     try:
         with open(pkl_file, "rb") as cp_file:
@@ -471,6 +473,8 @@ def GPMain(pkl_file,randomSeeds):
             metrics_history = checkpoint_data.get('metrics_history')
             sampling_history = checkpoint_data.get('sampling_history')
             class_difficulty_ema = checkpoint_data.get('class_difficulty_ema')
+            class_error_totals = checkpoint_data.get('class_error_totals')
+            class_seen_totals = checkpoint_data.get('class_seen_totals')
             sampling_rng_state = checkpoint_data.get('sampling_rng_state')
             hof = checkpoint_data.get('halloffame')
             if checkpoint_data.get('random_state') is not None:
@@ -508,6 +512,8 @@ def GPMain(pkl_file,randomSeeds):
                                                   sampling_config=SAMPLING_CONFIG,
                                                   sampling_history=sampling_history,
                                                   class_difficulty_ema=class_difficulty_ema,
+                                                  class_error_totals=class_error_totals,
+                                                  class_seen_totals=class_seen_totals,
                                                   sampling_metrics_path=str(metrics_dir / f"{metrics_stem}_sampling.csv"))
         pool.close()
         pool.join()

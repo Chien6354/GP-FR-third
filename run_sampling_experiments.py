@@ -56,9 +56,9 @@ def _main():
     parser.add_argument("--spe_bins", type=int, default=5)
     parser.add_argument("--spl_start_fraction", type=float, default=0.4)
     parser.add_argument("--spl_full_generation", type=int, default=40)
-    parser.add_argument("--quota_strength", type=float, default=0.3)
-    parser.add_argument("--quota_ema", type=float, default=0.2)
-    parser.add_argument("--tail_floor", type=int, default=20)
+    parser.add_argument("--quota_strength", type=float, default=0.3, help="E only; ignored by F v2")
+    parser.add_argument("--quota_ema", type=float, default=0.2, help="Legacy diagnostics only; ignored by F v2")
+    parser.add_argument("--tail_floor", type=int, default=20, help="E only; F v2 uses a five-fold minimum of 5")
     parser.add_argument("--num_processes", type=int, default=10)
     parser.add_argument("--ensemble_size", type=int, default=100)
     parser.add_argument("--output_root", default="sampling_experiments")
@@ -107,6 +107,8 @@ def _main():
                 for name in ("generations", "warmup_generations", "exploration_samples", "spe_bins",
                              "spl_start_fraction", "spl_full_generation", "num_processes", "ensemble_size",
                              "quota_strength", "quota_ema", "tail_floor"):
+                    if group == "F" and name in ("quota_strength", "quota_ema", "tail_floor"):
+                        continue  # F v2 uses raw cumulative errors and only structural bounds.
                     command += ["--" + name, str(getattr(args, name))]
                 print(subprocess.list2cmdline(command), flush=True)
                 if not args.dry_run:
