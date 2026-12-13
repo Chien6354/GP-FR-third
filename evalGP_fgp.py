@@ -104,7 +104,7 @@ def eaSimple(
         sampling_history = []
     class_count = len(numpy.unique(sample_labels))
     if sampling_config.group == "F" and start_gen > 1 and (class_error_totals is None or class_seen_totals is None):
-        raise ValueError("F v2 requires cumulative OOF counts; start in a new output directory")
+        raise ValueError("F requires cumulative OOF counts; start in a new output directory")
     class_error_totals = numpy.zeros(class_count, dtype=numpy.int64) if class_error_totals is None else numpy.asarray(class_error_totals, dtype=numpy.int64).copy()
     class_seen_totals = numpy.zeros(class_count, dtype=numpy.int64) if class_seen_totals is None else numpy.asarray(class_seen_totals, dtype=numpy.int64).copy()
     if sampling_config.group != "F" and class_difficulty_ema is None:
@@ -143,7 +143,8 @@ def eaSimple(
         sampling_mode = sampling_config.group if active_difficulty is not None else "uniform"
         if sampling_config.group == "A":
             sampling_mode = "uniform"
-        print(f"Generation {gen}: {sampling_mode} balanced sampling")
+        description = "class-quota sampling" if sampling_config.group in "EFG" and gen > sampling_config.warmup else "balanced sampling"
+        print(f"Generation {gen}: {sampling_mode} {description}")
 
         evaluation_tasks = []
         cumulative_error_rate = numpy.divide(class_error_totals, class_seen_totals,
@@ -181,6 +182,7 @@ def eaSimple(
         })
         for index, row in enumerate(sampling_history[-1]["classes"]):
             row["quota_per_individual"] = int(quotas[index])
+            row["total_samples_per_individual"] = int(quotas.sum())
             if sampling_config.group == "F":
                 row["allocation_cumulative_error_rate"] = float(cumulative_error_rate[index]) if class_seen_totals[index] else None
                 row["allocation_error_total"] = int(class_error_totals[index])

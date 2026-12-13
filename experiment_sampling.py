@@ -39,9 +39,9 @@ class SamplingConfig:
             for key in ("quota_strength", "quota_ema", "tail_floor"):
                 result.pop(key)  # Preserve existing checkpoints/result signatures.
         if self.group == "F":
-            result["quota_rule"] = "cumulative_oof_error_proportional_v2"
+            result["quota_rule"] = "max_class_count_times_cumulative_error_v3"
         if self.group == "G":
-            result["quota_rule"] = "half_previous_half_current_oof_error_v1"
+            result["quota_rule"] = "max_class_count_times_half_error_v2"
         return result
 
 
@@ -52,9 +52,14 @@ def class_quotas(labels, generation, config, class_difficulty=None):
     if config.group not in "EFG" or generation <= config.warmup:
         return np.full(10, 20, dtype=int)
     weights = np.sqrt(counts.astype(float)) if config.group == "E" else (
-        np.ones(10) if class_difficulty is None else np.asarray(class_difficulty, dtype=float))
+        np.zeros(10) if class_difficulty is None else np.asarray(class_difficulty, dtype=float))
     if weights.shape != (10,) or not np.all(np.isfinite(weights)) or np.any(weights < 0):
         raise ValueError("Class difficulty must contain ten finite nonnegative values")
+    if config.group in "FG":
+        if np.any(weights > 1):
+            raise ValueError("F/G class error rates must lie in [0, 1]")
+        # Independent class targets: no sum normalization or fixed total budget.
+        return np.clip(np.ceil(counts.max() * weights), 5, counts).astype(int)
     if weights.sum() == 0:
         weights = np.ones(10)
     probabilities = weights / weights.sum()
@@ -179,7 +184,7 @@ def spe_pick(remaining, difficulty, rng, count, alpha, bins):
 
 def sample_experiment_indices(labels, rng, difficulty_table, generation, config,
                               exploration_rng=None, class_difficulty=None):
-    """A-D: 20/class; E/F/G: bounded class quotas with a 200-image total."""
+    """A-D: 20/class; E: 200 total; F/G: independent error-scaled class counts."""
     if config.group in "EFG" and generation > config.warmup:
         labels = np.asarray(labels)
         quotas = class_quotas(labels, generation, config, class_difficulty)

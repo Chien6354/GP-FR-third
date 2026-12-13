@@ -108,7 +108,7 @@ def _main():
                              "spl_start_fraction", "spl_full_generation", "num_processes", "ensemble_size",
                              "quota_strength", "quota_ema", "tail_floor"):
                     if group in "FG" and name in ("quota_strength", "quota_ema", "tail_floor"):
-                        continue  # F v2 uses raw cumulative errors and only structural bounds.
+                        continue  # F/G use independent error-scaled counts and structural bounds.
                     command += ["--" + name, str(getattr(args, name))]
                 print(subprocess.list2cmdline(command), flush=True)
                 if not args.dry_run:

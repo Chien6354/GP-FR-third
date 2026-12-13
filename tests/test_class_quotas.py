@@ -18,12 +18,12 @@ class QuotaTests(unittest.TestCase):
                 for seed in range(20):
                     error=np.random.default_rng(seed).random(10)
                     q=class_quotas(self.labels,11,config,error)
-                    self.assertEqual(q.sum(),200)
+                    if group == 'E':self.assertEqual(q.sum(),200)
                     self.assertTrue(np.all(q>=5))
                     self.assertTrue(np.all(q<=np.bincount(self.labels)))
                     if group == 'E':self.assertTrue(np.all(q[7:]>=20))
                     indices=sample_experiment_indices(self.labels,np.random.default_rng(seed),None,11,config,class_difficulty=error)
-                    self.assertEqual(len(np.unique(indices)),200)
+                    self.assertEqual(len(np.unique(indices)),q.sum())
                     np.testing.assert_array_equal(np.bincount(self.labels[indices]),q)
                 if strength==0 and group=='E':np.testing.assert_array_equal(q,np.full(10,20))
 
@@ -33,7 +33,7 @@ class QuotaTests(unittest.TestCase):
         q=class_quotas(self.labels,11,config,errors)
         self.assertGreater(q[0],q[1])
         np.testing.assert_array_equal(class_quotas(self.labels,10,config,errors),np.full(10,20))
-        np.testing.assert_array_equal(class_quotas(self.labels,11,config,np.zeros(10)),np.full(10,20))
+        np.testing.assert_array_equal(class_quotas(self.labels,11,config,np.zeros(10)),np.full(10,5))
 
     def test_original_signature_unchanged(self):
         for group in 'ABCD':
@@ -62,9 +62,9 @@ class QuotaTests(unittest.TestCase):
         np.testing.assert_array_equal(q,[10]*5+[30]*5)
         q=class_quotas(self.labels,11,SamplingConfig(group='F'),np.array([1.]*7+[.01]*3))
         self.assertTrue(np.all(q[7:] == 5))
-        # Zero-error classes remain eligible when positive-error classes saturate.
+        # Zero-error classes keep the CV minimum; no redistribution to meet a budget.
         q=class_quotas(self.labels,11,SamplingConfig(group='F'),np.array([0.]*9+[1.]))
-        self.assertEqual(q.sum(),200)
+        self.assertEqual(q.sum(),65)
         self.assertEqual(q[9],20)
         first=SamplingConfig(group='F').signature()
         self.assertEqual(first,SamplingConfig(group='F',quota_strength=1,quota_ema=1,tail_floor=5).signature())
@@ -91,6 +91,24 @@ class QuotaTests(unittest.TestCase):
         self.assertEqual(config.signature(),SamplingConfig(group='G',quota_ema=1,quota_strength=0,tail_floor=5).signature())
         labels=np.repeat(np.arange(10),100)
         np.testing.assert_array_equal(class_quotas(labels,11,config,[.1]*5+[.3]*5),[10]*5+[30]*5)
+
+    def test_independent_counts_can_grow_or_shrink_without_redistribution(self):
+        for group in 'FG':
+            config=SamplingConfig(group=group)
+            labels=np.repeat(np.arange(10),100)
+            np.testing.assert_array_equal(class_quotas(labels,11,config,[.6]*10),[60]*10)
+            np.testing.assert_array_equal(class_quotas(labels,11,config,[0.]*10),[5]*10)
+            error=np.full(10,.2)
+            before=class_quotas(labels,11,config,error)
+            error[0]=.8
+            after=class_quotas(labels,11,config,error)
+            np.testing.assert_array_equal(before[1:],after[1:])
+            self.assertEqual(after[0],80)
+            # ceil, per-class capacity, and original-largest-class scale.
+            error=np.full(10,.601)
+            q=class_quotas(self.labels,11,config,error)
+            np.testing.assert_array_equal(q,np.minimum(121,np.bincount(self.labels)))
+            with self.assertRaises(ValueError):class_quotas(labels,11,config,[1.1]*10)
 
 
 if __name__=='__main__':unittest.main()
