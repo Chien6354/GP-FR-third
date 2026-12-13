@@ -241,6 +241,11 @@ G has its own signature so it cannot resume or skip F's results.
 ### H: random warmup followed by growing per-slot subsets
 
 Run `.\run\H_random_expand.bat` (default CIFAR-10, seeds 1-5, 10 processes).
+Run `.\run\run_FGH_cifar10.bat` to execute cumulative F, half/half G, and H in
+sequence. The combined launcher explicitly fixes CIFAR-10 and seeds 1-5 (15 runs
+total), forwards other options such as `--dry_run`, preserves the separate output
+roots, and stops if a group fails or is interrupted. Completed runs are skipped
+by default; each group's existing checkpoint behavior is retained.
 Results go to `quota_experiments_H_expand/cifar10/H/`. A-G are preserved.
 This is an adaptation of FlexSampling's subset-growth idea, not a full reproduction:
 there is no SSL/prototype initialization, no uncertainty selection and no plateau trigger.
