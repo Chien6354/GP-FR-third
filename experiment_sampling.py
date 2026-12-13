@@ -1,4 +1,4 @@
-"""Controlled A-F sampling experiments and class-quota follow-ups."""
+"""Controlled A-G sampling experiments and class-quota follow-ups."""
 from dataclasses import asdict, dataclass
 
 import numpy as np
@@ -20,8 +20,8 @@ class SamplingConfig:
     tail_floor: int = 20
 
     def __post_init__(self):
-        if self.group not in "ABCDEF" or len(self.group) != 1:
-            raise ValueError("Sampling group must be A through F")
+        if self.group not in "ABCDEFG" or len(self.group) != 1:
+            raise ValueError("Sampling group must be A through G")
         if not 0 <= self.quota_strength <= 1 or not 0 < self.quota_ema <= 1 or self.tail_floor < 5:
             raise ValueError("Invalid quota strength, EMA or tail floor")
         if self.warmup < 0 or self.generations < 1:
@@ -35,11 +35,13 @@ class SamplingConfig:
 
     def signature(self):
         result = asdict(self)
-        if self.group in "ABCDF":
+        if self.group in "ABCDFG":
             for key in ("quota_strength", "quota_ema", "tail_floor"):
                 result.pop(key)  # Preserve existing checkpoints/result signatures.
         if self.group == "F":
             result["quota_rule"] = "cumulative_oof_error_proportional_v2"
+        if self.group == "G":
+            result["quota_rule"] = "half_previous_half_current_oof_error_v1"
         return result
 
 
@@ -47,7 +49,7 @@ def class_quotas(labels, generation, config, class_difficulty=None):
     classes, counts = np.unique(labels, return_counts=True)
     if len(classes) != 10 or np.any(counts < 20):
         raise ValueError("Expected ten classes with at least 20 images each")
-    if config.group not in "EF" or generation <= config.warmup:
+    if config.group not in "EFG" or generation <= config.warmup:
         return np.full(10, 20, dtype=int)
     weights = np.sqrt(counts.astype(float)) if config.group == "E" else (
         np.ones(10) if class_difficulty is None else np.asarray(class_difficulty, dtype=float))
@@ -111,6 +113,12 @@ def accumulate_class_errors(labels, evaluation_results, errors, seen):
         np.add.at(errors, positions, wrong)
 
 
+def half_class_error(previous, current):
+    """G uses a fixed half/half update, initialized from the first valid generation."""
+    current = np.asarray(current, dtype=float)
+    return current.copy() if previous is None else (np.asarray(previous) + current) / 2
+
+
 def spl_fraction(generation, config):
     progress = np.clip(
         (generation - config.warmup - 1)
@@ -171,8 +179,8 @@ def spe_pick(remaining, difficulty, rng, count, alpha, bins):
 
 def sample_experiment_indices(labels, rng, difficulty_table, generation, config,
                               exploration_rng=None, class_difficulty=None):
-    """A-D: 20/class; E/F: bounded class quotas with a 200-image total."""
-    if config.group in "EF" and generation > config.warmup:
+    """A-D: 20/class; E/F/G: bounded class quotas with a 200-image total."""
+    if config.group in "EFG" and generation > config.warmup:
         labels = np.asarray(labels)
         quotas = class_quotas(labels, generation, config, class_difficulty)
         selected = np.concatenate([

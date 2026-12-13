@@ -214,6 +214,29 @@ sampling that generation; checkpoint counts include the completed generation.
 Changing quota settings requires a new output root. The original historical-score
 Hall-of-Fame selection limitation is retained and shared, not silently changed.
 
+### Fixed half/half variant of F (group G)
+
+Run `.\run\F_half.bat` for an independent variant. It uses group G and writes to
+`quota_experiments_F_half/cifar10/G/`, preserving cumulative F and its checkpoints.
+The defaults remain CIFAR-10, seeds 1-5, 10 processes and ten uniform warmup generations.
+
+For each valid generation, compute its class OOF error, then update the saved signal
+as `(previous_saved_error + current_generation_error) / 2`. Initialize from the first
+valid generation without halving against zero. A wholly invalid generation does not
+update the signal. "Previous" means the recursively saved signal, not the raw error
+of only the last generation and not the pooled historical error used by F.
+For example: 0.60, then 0.70 gives 0.65; a following 0.90 gives 0.775.
+The update starts during warmup; generation 11 uses the saved signal through 10.
+As with F v2, use direct error-proportional quotas, five/class minimum, available-image
+caps, 200 images total, and uniform within-class sampling. There is no uniform
+mixture or tail-specific 20-image floor. The one-half rule is fixed, not a CLI knob;
+legacy quota strength/EMA/tail-floor flags do not affect G. Fitness and final
+ensemble training are unchanged. The CSV field `allocation_error_half` records the
+signal BEFORE that generation's evaluation. Checkpoints store the updated signal;
+G has its own signature so it cannot resume or skip F's results.
+
+### Random-exploration ablation
+
 Test whether the four uniform samples help in B using a fresh matched control:
 
 ```powershell

@@ -10,7 +10,7 @@ import numpy
 from difficulty_sampling import build_generation_difficulty
 from gp_fitness import adaptive_weighted_fitness
 from evolution_metrics import save_metrics_artifacts
-from experiment_sampling import SamplingConfig, sample_experiment_indices, sampling_diagnostics, class_quotas, accumulate_class_errors
+from experiment_sampling import SamplingConfig, sample_experiment_indices, sampling_diagnostics, class_quotas, accumulate_class_errors, half_class_error
 
 
 def save_checkpoint(payload, path):
@@ -112,8 +112,11 @@ def eaSimple(
             if item.get("valid_individuals", 1) == 0:
                 continue
             error = 1 - numpy.asarray(item["mean_class_recalls"])
-            class_difficulty_ema = error if class_difficulty_ema is None else (
-                (1 - sampling_config.quota_ema) * class_difficulty_ema + sampling_config.quota_ema * error)
+            if sampling_config.group == "G":
+                class_difficulty_ema = half_class_error(class_difficulty_ema, error)
+            else:
+                class_difficulty_ema = error if class_difficulty_ema is None else (
+                    (1 - sampling_config.quota_ema) * class_difficulty_ema + sampling_config.quota_ema * error)
     cumulative_counts = numpy.zeros(len(sample_labels), dtype=numpy.int64)
     for item in sampling_history:
         cumulative_counts += item["selected_counts"]
@@ -182,6 +185,8 @@ def eaSimple(
                 row["allocation_cumulative_error_rate"] = float(cumulative_error_rate[index]) if class_seen_totals[index] else None
                 row["allocation_error_total"] = int(class_error_totals[index])
                 row["allocation_seen_total"] = int(class_seen_totals[index])
+            elif sampling_config.group == "G":
+                row["allocation_error_half"] = None if class_difficulty_ema is None else float(class_difficulty_ema[index])
             else:
                 row["allocation_error_ema"] = None if class_difficulty_ema is None else float(class_difficulty_ema[index])
         previous_counts = selected_counts
@@ -197,7 +202,9 @@ def eaSimple(
         if valid_class_recalls:
             mean_class_recalls = numpy.mean(valid_class_recalls, axis=0)
             error = 1 - mean_class_recalls
-            if sampling_config.group != "F":
+            if sampling_config.group == "G":
+                class_difficulty_ema = half_class_error(class_difficulty_ema, error)
+            elif sampling_config.group != "F":
                 class_difficulty_ema = error if class_difficulty_ema is None else (
                     (1 - sampling_config.quota_ema) * class_difficulty_ema + sampling_config.quota_ema * error)
         else:

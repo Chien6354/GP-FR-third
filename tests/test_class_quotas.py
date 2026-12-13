@@ -1,6 +1,6 @@
 import unittest
 import numpy as np
-from experiment_sampling import SamplingConfig, class_quotas, sample_experiment_indices, accumulate_class_errors
+from experiment_sampling import SamplingConfig, class_quotas, sample_experiment_indices, accumulate_class_errors, half_class_error
 import test_sampling_experiments as integration
 from pathlib import Path
 import tempfile
@@ -12,7 +12,7 @@ class QuotaTests(unittest.TestCase):
         self.labels = np.repeat(np.arange(10), [200,158,126,100,79,63,50,40,32,20])
 
     def test_fixed_budget_bounds_and_tail_protection(self):
-        for group in "EF":
+        for group in "EFG":
             for strength in [0, .3, 1]:
                 config=SamplingConfig(group=group,quota_strength=strength)
                 for seed in range(20):
@@ -43,7 +43,7 @@ class QuotaTests(unittest.TestCase):
         helper=integration.EvolutionIntegrationTests()
         helper.setUpClass()
         with tempfile.TemporaryDirectory(dir='.') as folder:
-            for group in 'EF':
+            for group in 'EFG':
                 full=helper.run_evolution(str(Path(folder)/f'{group}_full.pkl'),group)
                 split=str(Path(folder)/f'{group}_split.pkl')
                 with self.assertRaisesRegex(RuntimeError,'Simulated interruption'):
@@ -78,6 +78,19 @@ class QuotaTests(unittest.TestCase):
             {'valid':False,'sample_indices':[0],'errors':[1]}],errors,seen)
         self.assertEqual(errors[0],2);self.assertEqual(seen[0],3)
         self.assertAlmostEqual(errors[0]/seen[0],2/3)
+
+    def test_half_version_fixed_update_and_distinct_signature(self):
+        state=half_class_error(None,[.6]*10)
+        np.testing.assert_allclose(state,[.6]*10)
+        state=half_class_error(state,[.7]*10)
+        np.testing.assert_allclose(state,[.65]*10)
+        state=half_class_error(state,[.9]*10)
+        np.testing.assert_allclose(state,[.775]*10)
+        config=SamplingConfig(group='G')
+        self.assertNotEqual(config.signature(),SamplingConfig(group='F').signature())
+        self.assertEqual(config.signature(),SamplingConfig(group='G',quota_ema=1,quota_strength=0,tail_floor=5).signature())
+        labels=np.repeat(np.arange(10),100)
+        np.testing.assert_array_equal(class_quotas(labels,11,config,[.1]*5+[.3]*5),[10]*5+[30]*5)
 
 
 if __name__=='__main__':unittest.main()
