@@ -1,4 +1,4 @@
-"""Controlled A-G sampling experiments and class-quota follow-ups."""
+"""Controlled A-H sampling experiments and class-quota follow-ups."""
 from dataclasses import asdict, dataclass
 
 import numpy as np
@@ -20,8 +20,10 @@ class SamplingConfig:
     tail_floor: int = 20
 
     def __post_init__(self):
-        if self.group not in "ABCDEFG" or len(self.group) != 1:
-            raise ValueError("Sampling group must be A through G")
+        if self.group not in "ABCDEFGH" or len(self.group) != 1:
+            raise ValueError("Sampling group must be A through H")
+        if self.group == "H" and self.warmup < 1:
+            raise ValueError("H requires at least one random warmup generation")
         if not 0 <= self.quota_strength <= 1 or not 0 < self.quota_ema <= 1 or self.tail_floor < 5:
             raise ValueError("Invalid quota strength, EMA or tail floor")
         if self.warmup < 0 or self.generations < 1:
@@ -35,13 +37,17 @@ class SamplingConfig:
 
     def signature(self):
         result = asdict(self)
-        if self.group in "ABCDFG":
+        if self.group in "ABCDFGH":
             for key in ("quota_strength", "quota_ema", "tail_floor"):
                 result.pop(key)  # Preserve existing checkpoints/result signatures.
         if self.group == "F":
             result["quota_rule"] = "max_class_count_times_cumulative_error_v3"
         if self.group == "G":
             result["quota_rule"] = "max_class_count_times_half_error_v2"
+        if self.group == "H":
+            result["quota_rule"] = "random_slot_subset_growth_v1"
+            result["query_ratio"] = 0.1
+            result["class_error_source"] = "previous_generation_oof"
         return result
 
 
@@ -49,6 +55,8 @@ def class_quotas(labels, generation, config, class_difficulty=None):
     classes, counts = np.unique(labels, return_counts=True)
     if len(classes) != 10 or np.any(counts < 20):
         raise ValueError("Expected ten classes with at least 20 images each")
+    if config.group == "H" and generation > config.warmup:
+        raise ValueError("H counts require the saved slot subsets after expansion")
     if config.group not in "EFG" or generation <= config.warmup:
         return np.full(10, 20, dtype=int)
     weights = np.sqrt(counts.astype(float)) if config.group == "E" else (
@@ -124,6 +132,36 @@ def half_class_error(previous, current):
     return current.copy() if previous is None else (np.asarray(previous) + current) / 2
 
 
+def expand_random_subset(labels, active_indices, class_errors, rng):
+    """H: keep old images; randomly add floor(remaining * 0.1 * difficulty weight).
+
+    Fixed 0.1 follows the selected FlexSampling setting. No global sample budget.
+    A missing error signal (no valid individuals) skips this expansion round.
+    """
+    labels = np.asarray(labels)
+    active = np.asarray(active_indices, dtype=np.int64).copy()
+    if len(np.unique(active)) != len(active) or np.any(active < 0) or np.any(active >= len(labels)):
+        raise ValueError("H active subset must contain distinct valid image indices")
+    if class_errors is None:
+        return active
+    classes = np.unique(labels)
+    errors = np.asarray(class_errors, dtype=float)
+    if errors.shape != (len(classes),) or not np.all(np.isfinite(errors)) or np.any((errors < 0) | (errors > 1)):
+        raise ValueError("Expected one finite error rate in [0, 1] per class")
+    weights = np.ones(len(classes)) if errors.sum() == 0 else len(classes) * errors / errors.sum()
+    remaining = np.ones(len(labels), dtype=bool)
+    remaining[active] = False
+    additions = []
+    for label, weight in zip(classes, weights):
+        pool = np.flatnonzero((labels == label) & remaining)
+        if len(pool):
+            count = min(len(pool), max(1, int(np.floor(len(pool) * 0.1 * weight))))
+            additions.extend(rng.choice(pool, size=count, replace=False))
+    selected = np.concatenate([active, np.asarray(additions, dtype=np.int64)])
+    rng.shuffle(selected)
+    return selected
+
+
 def spl_fraction(generation, config):
     progress = np.clip(
         (generation - config.warmup - 1)
@@ -184,7 +222,9 @@ def spe_pick(remaining, difficulty, rng, count, alpha, bins):
 
 def sample_experiment_indices(labels, rng, difficulty_table, generation, config,
                               exploration_rng=None, class_difficulty=None):
-    """A-D: 20/class; E: 200 total; F/G: independent error-scaled class counts."""
+    """A-D: 20/class; E: 200 total; F/G: error-scaled counts; H: stateful expansion."""
+    if config.group == "H" and generation > config.warmup:
+        raise ValueError("H expansion requires the saved slot subset; use expand_random_subset")
     if config.group in "EFG" and generation > config.warmup:
         labels = np.asarray(labels)
         quotas = class_quotas(labels, generation, config, class_difficulty)

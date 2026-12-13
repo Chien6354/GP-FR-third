@@ -238,6 +238,46 @@ ensemble training are unchanged. The CSV field `allocation_error_half` records t
 signal BEFORE that generation's evaluation. Checkpoints store the updated signal;
 G has its own signature so it cannot resume or skip F's results.
 
+### H: random warmup followed by growing per-slot subsets
+
+Run `.\run\H_random_expand.bat` (default CIFAR-10, seeds 1-5, 10 processes).
+Results go to `quota_experiments_H_expand/cifar10/H/`. A-G are preserved.
+This is an adaptation of FlexSampling's subset-growth idea, not a full reproduction:
+there is no SSL/prototype initialization, no uncertainty selection and no plateau trigger.
+
+Generations 1-10 redraw a uniform 20/class subset for each population slot, as in A.
+Save the generation-10 subsets. From generation 11 onward, each slot retains ALL
+its old images and randomly selects new ones from its own unselected class pools:
+
+```
+weight_c = class_count * previous_generation_class_error_c / sum(class_errors)
+added_c = min(remaining_c, max(1, floor(remaining_c * 0.1 * weight_c)))
+```
+
+Empty pools add zero. If all class errors are zero, use weights of one. If the
+previous generation had no valid evaluations, skip expansion for that round.
+The error signal is the preceding generation's mean class OOF error across valid
+individuals, with neither cumulative averaging nor half/half smoothing. Fixed 0.1
+is the selected paper-based query ratio and is recorded in H's signature. Growth
+happens every generation after warmup, not only when validation performance plateaus.
+This is NOT a global 10% budget: rounding, remaining class sizes and weights affect
+the total. No fixed 200-image total is enforced after warmup. A class with only 20
+original images has no unselected images after initialization and cannot grow.
+
+Subsets belong to population POSITIONS, not GP trees or their parents. Selection,
+crossover and mutation replace trees while the slot keeps its image history. Each
+slot has different random image identities, but all slots have the same class counts.
+Only the last warmup generation's subset is retained; the union of all images seen
+during warmup is not used as the starting subset.
+
+Checkpoints save all current slot subsets and the last-generation class error
+signal, plus RNG states. H resume rejects missing subset state. Sampling CSVs record
+`added_per_individual`, `quota_per_individual`, `total_samples_per_individual` and
+`allocation_error_previous_generation`, all describing the current sampling step.
+Fitness remains fixed Macro Recall. Final ensemble-member training still uses
+uniform 20/class so this experiment changes evolution-time sampling only.
+The original `run_followup.bat` does not automatically launch this new group.
+
 ### Random-exploration ablation
 
 Test whether the four uniform samples help in B using a fresh matched control:

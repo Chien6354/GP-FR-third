@@ -10,7 +10,7 @@ import numpy
 from difficulty_sampling import build_generation_difficulty
 from gp_fitness import adaptive_weighted_fitness
 from evolution_metrics import save_metrics_artifacts
-from experiment_sampling import SamplingConfig, sample_experiment_indices, sampling_diagnostics, class_quotas, accumulate_class_errors, half_class_error
+from experiment_sampling import SamplingConfig, sample_experiment_indices, sampling_diagnostics, class_quotas, accumulate_class_errors, half_class_error, expand_random_subset
 
 
 def save_checkpoint(payload, path):
@@ -91,6 +91,8 @@ def eaSimple(
     class_difficulty_ema=None,
     class_error_totals=None,
     class_seen_totals=None,
+    h_active_subsets=None,
+    h_class_errors=None,
 ):
     if halloffame is None:
         halloffame = tools.HallOfFame(100)
@@ -103,11 +105,17 @@ def eaSimple(
     if sampling_history is None:
         sampling_history = []
     class_count = len(numpy.unique(sample_labels))
+    if sampling_config.group == "H":
+        if start_gen > 1 and h_active_subsets is None:
+            raise ValueError("H resume requires saved per-slot subsets")
+        h_active_subsets = [None] * len(population) if h_active_subsets is None else [numpy.asarray(x, dtype=numpy.int64).copy() for x in h_active_subsets]
+        if len(h_active_subsets) != len(population):
+            raise ValueError("H checkpoint population/subset counts differ")
     if sampling_config.group == "F" and start_gen > 1 and (class_error_totals is None or class_seen_totals is None):
         raise ValueError("F requires cumulative OOF counts; start in a new output directory")
     class_error_totals = numpy.zeros(class_count, dtype=numpy.int64) if class_error_totals is None else numpy.asarray(class_error_totals, dtype=numpy.int64).copy()
     class_seen_totals = numpy.zeros(class_count, dtype=numpy.int64) if class_seen_totals is None else numpy.asarray(class_seen_totals, dtype=numpy.int64).copy()
-    if sampling_config.group != "F" and class_difficulty_ema is None:
+    if sampling_config.group not in "FH" and class_difficulty_ema is None:
         for item in metrics_history:
             if item.get("valid_individuals", 1) == 0:
                 continue
@@ -143,30 +151,47 @@ def eaSimple(
         sampling_mode = sampling_config.group if active_difficulty is not None else "uniform"
         if sampling_config.group == "A":
             sampling_mode = "uniform"
-        description = "class-quota sampling" if sampling_config.group in "EFG" and gen > sampling_config.warmup else "balanced sampling"
+        description = "class-quota sampling" if sampling_config.group in "EFGH" and gen > sampling_config.warmup else "balanced sampling"
         print(f"Generation {gen}: {sampling_mode} {description}")
 
         evaluation_tasks = []
         cumulative_error_rate = numpy.divide(class_error_totals, class_seen_totals,
             out=numpy.zeros(class_count, dtype=float), where=class_seen_totals > 0)
         allocation_signal = cumulative_error_rate if sampling_config.group == "F" else class_difficulty_ema
-        quotas = class_quotas(sample_labels, gen, sampling_config, allocation_signal)
+        if sampling_config.group == "H":
+            allocation_signal = h_class_errors
+        quotas = None if sampling_config.group == "H" else class_quotas(sample_labels, gen, sampling_config, allocation_signal)
         selected_counts = numpy.zeros(len(sample_labels), dtype=numpy.int64)
-        for individual in population:
+        slot_quotas = []
+        slot_additions = []
+        for slot, individual in enumerate(population):
             # Consume a fixed number of parent RNG draws irrespective of group.
             local_seeds = sampling_rng.integers(0, 2**31 - 1, size=3)
-            sample_indices = sample_experiment_indices(
-                sample_labels,
-                numpy.random.default_rng(int(local_seeds[0])),
-                active_difficulty,
-                gen,
-                sampling_config,
-                exploration_rng=numpy.random.default_rng(int(local_seeds[1])),
-                class_difficulty=allocation_signal,
-            )
+            if sampling_config.group == "H" and gen > sampling_config.warmup:
+                before = numpy.asarray(h_active_subsets[slot], dtype=numpy.int64)
+                sample_indices = expand_random_subset(sample_labels, before, h_class_errors,
+                    numpy.random.default_rng(int(local_seeds[0])))
+                old_quotas = numpy.asarray([numpy.sum(sample_labels[before] == c) for c in numpy.unique(sample_labels)])
+            else:
+                sample_indices = sample_experiment_indices(
+                    sample_labels, numpy.random.default_rng(int(local_seeds[0])),
+                    active_difficulty, gen, sampling_config,
+                    exploration_rng=numpy.random.default_rng(int(local_seeds[1])),
+                    class_difficulty=allocation_signal)
+                old_quotas = None
+            if sampling_config.group == "H":
+                h_active_subsets[slot] = sample_indices.copy()
+                current_quotas = numpy.asarray([numpy.sum(sample_labels[sample_indices] == c) for c in numpy.unique(sample_labels)])
+                slot_quotas.append(current_quotas)
+                slot_additions.append(numpy.zeros(class_count, dtype=int) if old_quotas is None else current_quotas - old_quotas)
             numpy.add.at(selected_counts, sample_indices, 1)
             cv_seed = int(local_seeds[2])
             evaluation_tasks.append((individual, sample_indices, cv_seed))
+
+        if sampling_config.group == "H":
+            quotas = slot_quotas[0]
+            if any(not numpy.array_equal(q, quotas) for q in slot_quotas):
+                raise ValueError("H slot class counts must agree; checkpoint subsets are inconsistent")
 
         source_difficulty = None if difficulty_table is None else difficulty_table["difficulty"].copy()
         cumulative_counts += selected_counts
@@ -183,7 +208,10 @@ def eaSimple(
         for index, row in enumerate(sampling_history[-1]["classes"]):
             row["quota_per_individual"] = int(quotas[index])
             row["total_samples_per_individual"] = int(quotas.sum())
-            if sampling_config.group == "F":
+            if sampling_config.group == "H":
+                row["allocation_error_previous_generation"] = None if h_class_errors is None else float(h_class_errors[index])
+                row["added_per_individual"] = int(slot_additions[0][index])
+            elif sampling_config.group == "F":
                 row["allocation_cumulative_error_rate"] = float(cumulative_error_rate[index]) if class_seen_totals[index] else None
                 row["allocation_error_total"] = int(class_error_totals[index])
                 row["allocation_seen_total"] = int(class_seen_totals[index])
@@ -204,13 +232,17 @@ def eaSimple(
         if valid_class_recalls:
             mean_class_recalls = numpy.mean(valid_class_recalls, axis=0)
             error = 1 - mean_class_recalls
-            if sampling_config.group == "G":
+            if sampling_config.group == "H":
+                h_class_errors = error.copy()
+            elif sampling_config.group == "G":
                 class_difficulty_ema = half_class_error(class_difficulty_ema, error)
             elif sampling_config.group != "F":
                 class_difficulty_ema = error if class_difficulty_ema is None else (
                     (1 - sampling_config.quota_ema) * class_difficulty_ema + sampling_config.quota_ema * error)
         else:
             mean_class_recalls = numpy.zeros(class_count, dtype=float)
+            if sampling_config.group == "H":
+                h_class_errors = None
         # Fixed macro recall in every group; sampling is the only treatment.
         class_weights = numpy.full(class_count, 1.0 / class_count)
         for individual, result in zip(population, evaluation_results):
@@ -319,6 +351,8 @@ def eaSimple(
             "class_difficulty_ema": class_difficulty_ema,
             "class_error_totals": class_error_totals.copy(),
             "class_seen_totals": class_seen_totals.copy(),
+            "h_active_subsets": h_active_subsets,
+            "h_class_errors": h_class_errors,
             "population": population,
             "generation": gen,
             "best_ind_gen": best_ind_gen,

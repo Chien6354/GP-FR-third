@@ -140,7 +140,7 @@ class EvolutionIntegrationTests(unittest.TestCase):
             creator.create("SamplingTestFitness", base.Fitness, weights=(1.0,))
             creator.create("SamplingTestIndividual", list, fitness=creator.SamplingTestFitness)
 
-    def run_evolution(self, path, group, start=1, checkpoint=None, stop_after=None):
+    def run_evolution(self, path, group, start=1, checkpoint=None, stop_after=None, warmup=1):
         labels = np.repeat(np.arange(10), 25)
         toolbox = base.Toolbox()
         calls = 0
@@ -168,6 +168,8 @@ class EvolutionIntegrationTests(unittest.TestCase):
             population = checkpoint["population"]
             kwargs["class_error_totals"] = checkpoint.get("class_error_totals")
             kwargs["class_seen_totals"] = checkpoint.get("class_seen_totals")
+            kwargs["h_active_subsets"] = checkpoint.get("h_active_subsets")
+            kwargs["h_class_errors"] = checkpoint.get("h_class_errors")
             random.setstate(checkpoint["random_state"])
             for target, source in [("difficulty_table", "difficulty_table"),
                     ("sampling_rng_state", "sampling_rng_state"),
@@ -180,7 +182,7 @@ class EvolutionIntegrationTests(unittest.TestCase):
         with redirect_stdout(io.StringIO()):
             evalGP_fgp.eaSimple(population, toolbox, .8, .19, .01,
                 4, start, path, sample_labels=labels, random_seed=2,
-                sampling_config=SamplingConfig(group=group, warmup=1,
+                sampling_config=SamplingConfig(group=group, warmup=warmup,
                     generations=4, spl_full_generation=4), **kwargs)
         with open(path, "rb") as handle:
             return pickle.load(handle)
