@@ -51,7 +51,7 @@ def _main():
     parser.add_argument("--groups", nargs="+", choices=list("ABCDEFGH"), default=list("ABCD"))
     parser.add_argument("--seeds", nargs="+", type=int, default=list(range(1, 6)))
     parser.add_argument("--generations", type=int, default=50)
-    parser.add_argument("--warmup_generations", type=int, default=10)
+    parser.add_argument("--warmup_generations", type=int, default=10, help="F/G/H: 0 keeps generation 1 as random initialization; strategy starts at 2")
     parser.add_argument("--exploration_samples", type=int, default=4)
     parser.add_argument("--spe_bins", type=int, default=5)
     parser.add_argument("--spl_start_fraction", type=float, default=0.4)

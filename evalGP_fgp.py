@@ -145,13 +145,13 @@ def eaSimple(
     for gen in range(start_gen, ngen + 1):
         active_difficulty = (
             difficulty_table
-            if gen > sampling_config.warmup
+            if gen > sampling_config.random_initial_generations
             else None
         )
         sampling_mode = sampling_config.group if active_difficulty is not None else "uniform"
         if sampling_config.group == "A":
             sampling_mode = "uniform"
-        description = "class-quota sampling" if sampling_config.group in "EFGH" and gen > sampling_config.warmup else "balanced sampling"
+        description = "class-quota sampling" if sampling_config.group in "EFGH" and gen > sampling_config.random_initial_generations else "balanced sampling"
         print(f"Generation {gen}: {sampling_mode} {description}")
 
         evaluation_tasks = []
@@ -167,7 +167,7 @@ def eaSimple(
         for slot, individual in enumerate(population):
             # Consume a fixed number of parent RNG draws irrespective of group.
             local_seeds = sampling_rng.integers(0, 2**31 - 1, size=3)
-            if sampling_config.group == "H" and gen > sampling_config.warmup:
+            if sampling_config.group == "H" and gen > sampling_config.random_initial_generations:
                 before = numpy.asarray(h_active_subsets[slot], dtype=numpy.int64)
                 sample_indices = expand_random_subset(sample_labels, before, h_class_errors,
                     numpy.random.default_rng(int(local_seeds[0])))

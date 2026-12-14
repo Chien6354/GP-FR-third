@@ -238,6 +238,23 @@ ensemble training are unchanged. The CSV field `allocation_error_half` records t
 signal BEFORE that generation's evaluation. Checkpoints store the updated signal;
 G has its own signature so it cannot resume or skip F's results.
 
+### No-warmup F/G/H comparison
+
+Run `.\run\run_FGH_no_warmup_cifar10.bat` for CIFAR-10, seeds 1-5, sequential
+F/G/H (15 runs, 10 processes by default). It forces `--warmup_generations 0` and
+saves to `quota_experiments_F_no_warmup/`, `quota_experiments_G_no_warmup/`, and
+`quota_experiments_H_no_warmup/`. Existing warmup-10 scripts/results are preserved.
+
+For F/G/H, zero warmup means ONE required initialization generation: generation 1
+randomly draws 20/class (200 images), evaluates OOF errors and saves H's slot
+subsets. Strategies start at generation 2. F/G therefore do not start from the
+five/class fallback, and H has an initial subset to expand. This same convention
+applies when invoking `main.py` or the Python runner with zero warmup. F/G/H zero-
+warmup signatures explicitly record initialization=1 and strategy_start=2, rejecting
+previous zero-warmup results/checkpoints with different semantics. Resume after
+generation 1 restores error signals, RNGs and H subsets. Total evolution remains
+50 generations; fitness, final ensemble training and sampling rules are unchanged.
+
 ### H: random warmup followed by growing per-slot subsets
 
 Run `.\run\H_random_expand.bat` (default CIFAR-10, seeds 1-5, 10 processes).
