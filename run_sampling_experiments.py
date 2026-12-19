@@ -8,6 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 from process_control import raise_interrupt, run_training_process
+from fixed_validation import validation_settings
 
 
 METRICS = ("macro_recall", "top1_accuracy", "macro_f1", "head_accuracy",
@@ -17,6 +18,15 @@ METRICS = ("macro_recall", "top1_accuracy", "macro_f1", "head_accuracy",
 def summarize(root):
     results = [json.loads(path.read_text(encoding="utf-8"))
                for path in root.glob("*/*/seed_*/result.json")]
+    protocols = {}
+    for item in results:
+        signature = item.get("experiment_signature", {})
+        protocol = json.dumps({"validation": signature.get("validation", "legacy_oof"),
+                               "training_sha256": signature.get("training_sha256"),
+                               "final_training": signature.get("final_training")}, sort_keys=True)
+        protocols.setdefault(item["dataset"], set()).add(protocol)
+    if any(len(values) > 1 for values in protocols.values()):
+        raise ValueError("Cannot summarize mixed validation splits/protocols; use separate output roots")
     rows = []
     for dataset, group in sorted({(item["dataset"], item["group"]) for item in results}):
         members = [item for item in results if (item["dataset"], item["group"]) == (dataset, group)]
@@ -61,7 +71,10 @@ def _main():
     parser.add_argument("--tail_floor", type=int, default=20, help="E only; F/G: CV minimum 5; H: retained warmup subsets")
     parser.add_argument("--num_processes", type=int, default=10)
     parser.add_argument("--ensemble_size", type=int, default=100)
-    parser.add_argument("--output_root", default="sampling_experiments")
+    parser.add_argument("--data_root", default="./data/CIFAR-10")
+    parser.add_argument("--validation_per_class", type=int, default=50)
+    parser.add_argument("--validation_seed", type=int, default=0)
+    parser.add_argument("--output_root", default="fixed_validation_experiments")
     parser.add_argument("--python", default=sys.executable)
     parser.add_argument("--dry_run", action="store_true")
     parser.add_argument("--summarize_only", action="store_true")
@@ -72,6 +85,8 @@ def _main():
                             help="Reevaluate completed runs using their checkpoints")
     parser.set_defaults(skip_completed=True)
     args = parser.parse_args()
+    if args.validation_per_class < 1:
+        parser.error("validation_per_class must be positive")
     project = Path(__file__).resolve().parent
     root = Path(args.output_root).resolve()
     if args.summarize_only:
@@ -97,13 +112,21 @@ def _main():
                     signature = result.get("experiment_signature", {})
                     if (signature.get("sampling") != expected or signature.get("seed") != seed
                             or signature.get("dataset") != dataset
-                            or signature.get("ensemble_size") != args.ensemble_size):
-                        raise ValueError(f"Existing result has different settings: {result_path}")
+                            or signature.get("ensemble_size") != args.ensemble_size
+                            or signature.get("fitness") != "fixed_validation_macro_top1"
+                            or signature.get("final_training") != "bound_candidate_subset_and_seed"
+                            or any(signature.get("validation", {}).get(key) != value
+                                   for key, value in validation_settings(
+                                       args.validation_per_class, args.validation_seed).items())):
+                        raise ValueError(f"Existing result has different settings/protocol: {result_path}; use a new output root")
                     print(f"Skip completed: {dataset} group={group} seed={seed}", flush=True)
                     continue
                 command = [args.python, str(project / "main.py"), "--dataset", dataset,
                            "--sampling_group", group, "--randomSeeds", str(seed),
                            "--experiment_root", str(root)]
+                command += ["--data_root", args.data_root,
+                            "--validation_per_class", str(args.validation_per_class),
+                            "--validation_seed", str(args.validation_seed)]
                 for name in ("generations", "warmup_generations", "exploration_samples", "spe_bins",
                              "spl_start_fraction", "spl_full_generation", "num_processes", "ensemble_size",
                              "quota_strength", "quota_ema", "tail_floor"):

@@ -103,7 +103,7 @@ class EvolutionDifficultyTests(unittest.TestCase):
         self.assertIn("Generation 2: previous adaptive class weights=", output.getvalue())
         self.assertIn("Generation 2: recall delta after previous weights=", output.getvalue())
         self.assertIn("Generation 2: previous-weighted recall delta=", output.getvalue())
-        self.assertIn("Generation 2: mean class OOF errors=", output.getvalue())
+        self.assertIn("Generation 2: mean class validation errors=", output.getvalue())
         np.testing.assert_allclose(checkpoint_data["mean_class_recalls"], np.full(10, 0.5))
 
     def test_fixed_macro_recall_and_invalid_individual(self):

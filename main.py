@@ -28,11 +28,15 @@ from sklearn.ensemble import ExtraTreesClassifier
 from sklearn.linear_model import LogisticRegression
 from sklearn import preprocessing
 from difficulty_sampling import sample_balanced_indices
-from experiment_sampling import SamplingConfig, uniform_ensemble_assignment
+from experiment_sampling import SamplingConfig
+from candidate_archive import same_candidate, bound_ensemble_tasks
+from fixed_validation import (PROTOCOL, CHECKPOINT_VERSION, array_fingerprint,
+                              validation_settings)
 from process_control import ignore_worker_interrupts
 from ensemble_evaluation import configure_worker, collect_ensemble_scores
 from gp_fitness import (
     evaluate_features_5fold,
+    evaluate_features_holdout,
 )
 import saveFile
 import pickle
@@ -80,7 +84,12 @@ parser.add_argument("--quota_ema", type=float, default=0.2, help="Legacy diagnos
 parser.add_argument("--tail_floor", type=int, default=20, help="E only; F/G: CV minimum 5; H: retained warmup subsets")
 parser.add_argument("--num_processes", type=int, default=10)
 parser.add_argument("--ensemble_size", type=int, default=100)
-parser.add_argument("--experiment_root", default="sampling_experiments")
+parser.add_argument("--data_root", default="./data/CIFAR-10",
+                    help="Original CIFAR-10 root containing cifar-10-batches-py")
+parser.add_argument("--validation_per_class", type=int, default=50)
+parser.add_argument("--validation_seed", type=int, default=0,
+                    help="Fixed split seed, independent of GP run seed")
+parser.add_argument("--experiment_root", default="fixed_validation_experiments")
 parser.add_argument("--result_file", default=None)
 opt = parser.parse_args()
 SAMPLING_CONFIG = SamplingConfig(
@@ -92,6 +101,10 @@ SAMPLING_CONFIG = SamplingConfig(
 )
 if opt.num_processes < 1 or not 1 <= opt.ensemble_size <= 100:
     parser.error("num_processes must be positive and ensemble_size must be in [1,100]")
+if opt.validation_per_class < 1:
+    parser.error("validation_per_class must be positive")
+if opt.dataset != "cifar10":
+    parser.error("The fixed external validation protocol currently supports CIFAR-10 only")
 run_dir = Path(opt.experiment_root) / opt.dataset / opt.sampling_group / f"seed_{opt.randomSeeds}"
 opt.log_file = opt.log_file or str(run_dir / "run.log")
 opt.pkl_file = opt.pkl_file or str(run_dir / "checkpoint.pkl")
@@ -123,8 +136,9 @@ class Logger(object):
 
 def create_dataset(dataset):
     if dataset=="cifar10":
-        train_dataset = IMBALANCECIFAR10("train", imbalance_ratio=100, root='./data/CIFAR-10')
-        test_dataset = IMBALANCECIFAR10("test", imbalance_ratio=100, root='./data/CIFAR-10')
+        train_dataset = IMBALANCECIFAR10("train", imbalance_ratio=100, root=opt.data_root,
+            validation_per_class=opt.validation_per_class, validation_seed=opt.validation_seed)
+        test_dataset = IMBALANCECIFAR10("test", imbalance_ratio=100, root=opt.data_root)
         Is_RGB=True
         Flag=1
     elif dataset=="STL":
@@ -214,18 +228,35 @@ def create_dataset(dataset):
         zoom_factors = (1, 1, 0.5, 0.5)
         x_train = zoom(x_train, zoom_factors, order=1)
         x_test = zoom(x_test, zoom_factors, order=1)
-    return x_train,y_train,x_test,y_test,Is_RGB
+    # Preserve the existing image-axis convention used by GP training and testing.
+    x_validation = train_dataset.validation_data.astype(numpy.float32)
+    if x_validation.ndim == 4 and x_validation.shape[1] != 3:
+        x_validation = x_validation.transpose(0, 3, 2, 1)
+    split = {
+        **validation_settings(opt.validation_per_class, opt.validation_seed),
+        "training_source_indices": train_dataset.source_indices.tolist(),
+        "validation_source_indices": train_dataset.validation_indices.tolist(),
+        "training_class_counts": numpy.bincount(y_train).tolist(),
+        "validation_class_counts": numpy.bincount(train_dataset.validation_labels).tolist(),
+        "training_sha256": array_fingerprint(x_train, y_train, train_dataset.source_indices),
+        "validation_sha256": array_fingerprint(x_validation, train_dataset.validation_labels,
+                                               train_dataset.validation_indices),
+        "source": "original_cifar10_training_split",
+    }
+    return (x_train, y_train, x_test, y_test, Is_RGB, x_validation,
+            train_dataset.validation_labels, split)
 
 
 group2_indices = [4, 5, 6]  # 中间三类
 group3_indices = [7, 8, 9]  # 尾部三类
 
-x_train,y_train,x_test,y_test,Is_RGB = create_dataset(opt.dataset)
+x_train,y_train,x_test,y_test,Is_RGB,x_validation,y_validation,DATA_SPLIT = create_dataset(opt.dataset)
 
 
 
 print('x_train.shape:', x_train.shape)
 print('x_test.shape:', x_test.shape)
+print('x_validation.shape:', x_validation.shape)
 
 def make_Singma():
     return random.randint(1, 4)
@@ -383,7 +414,7 @@ toolbox.register("mapp", map)
 
 
 def evalTrain(task):
-    individual, sample_indices, cv_seed = task
+    individual, sample_indices, classifier_seed = task
     try:
         func = toolbox.compile(expr=individual)
         classifier_idx = individual[len(individual) - 1].value
@@ -398,15 +429,31 @@ def evalTrain(task):
                 train_tf.append(numpy.asarray(func(x_train[i][:, :])[0]))
 
         train_tf = numpy.asarray(train_tf)
-        class_recalls, oof_predictions, oof_confusion = evaluate_features_5fold(
-            train_tf, sample_labels, classifier_idx, cv_seed
-        )
+        validation_tf = []
+        for image in x_validation:
+            value = func(image[0, :, :], image[1, :, :], image[2, :, :]) if Is_RGB else func(image[:, :])
+            validation_tf.append(numpy.asarray(value[0]))
+        class_recalls, class_errors, class_seen = evaluate_features_holdout(
+            train_tf, sample_labels, numpy.asarray(validation_tf), y_validation,
+            classifier_idx, classifier_seed)
+        # B/C/D need per-training-image difficulty. OOF is auxiliary only;
+        # it never determines fitness, archive ranking or class quotas.
+        observed_indices = numpy.asarray([], dtype=numpy.int64)
+        sample_errors = numpy.asarray([], dtype=numpy.int8)
+        sample_confusion = numpy.asarray([], dtype=float)
+        if SAMPLING_CONFIG.group in "BCD":
+            _, oof_predictions, sample_confusion = evaluate_features_5fold(
+                train_tf, sample_labels, classifier_idx, classifier_seed)
+            observed_indices = sample_indices
+            sample_errors = (oof_predictions != sample_labels).astype(numpy.int8)
         result = {
             "valid": True,
             "class_recalls": class_recalls,
-            "sample_indices": sample_indices,
-            "errors": (oof_predictions != sample_labels).astype(numpy.int8),
-            "confusion": oof_confusion,
+            "class_error_counts": class_errors,
+            "class_seen_counts": class_seen,
+            "sample_indices": observed_indices,
+            "errors": sample_errors,
+            "confusion": sample_confusion,
         }
     except Exception as exc:
         print(f"Individual evaluation failed: {exc}")
@@ -441,13 +488,17 @@ def GPMain(pkl_file,randomSeeds):
     Path(pkl_file).parent.mkdir(parents=True, exist_ok=True)
     signature = {
         "sampling": SAMPLING_CONFIG.signature(), "dataset": opt.dataset,
-        "seed": randomSeeds, "fitness": "fixed_macro_recall",
-        "difficulty": ("cumulative_class_oof_error_rate" if SAMPLING_CONFIG.group == "F" else
-                       "half_previous_half_current_class_oof_error_rate" if SAMPLING_CONFIG.group == "G" else
-                       "previous_generation_class_oof_error_for_expansion" if SAMPLING_CONFIG.group == "H" else
+        "seed": randomSeeds, "fitness": "fixed_validation_macro_top1",
+        "validation": {**validation_settings(opt.validation_per_class, opt.validation_seed),
+                       "sha256": DATA_SPLIT["validation_sha256"]},
+        "final_training": "bound_candidate_subset_and_seed",
+        "difficulty": ("cumulative_class_validation_error_rate" if SAMPLING_CONFIG.group == "F" else
+                       "half_previous_half_current_class_validation_error_rate" if SAMPLING_CONFIG.group == "G" else
+                       "previous_generation_class_validation_error_for_expansion" if SAMPLING_CONFIG.group == "H" else
                        "previous_generation_oof_error_rate"),
         "ensemble_size": opt.ensemble_size,
         "labels_sha256": hashlib.sha256(numpy.asarray(y_train).tobytes()).hexdigest(),
+        "training_sha256": DATA_SPLIT["training_sha256"],
     }
     toolbox.experiment_signature = signature
     difficulty_table = None
@@ -465,8 +516,8 @@ def GPMain(pkl_file,randomSeeds):
     try:
         with open(pkl_file, "rb") as cp_file:
             checkpoint_data = pickle.load(cp_file)
-            if checkpoint_data.get('checkpoint_version') != 5:
-                raise ValueError("Old checkpoint: use a new experiment directory (version 5 required)")
+            if checkpoint_data.get('checkpoint_version') != CHECKPOINT_VERSION:
+                raise ValueError("Old checkpoint: use a new experiment directory (fixed validation, version 6 required)")
             if checkpoint_data.get('experiment_signature') != signature:
                 raise ValueError("Checkpoint experiment configuration differs; choose another output directory")
             print("已读取")
@@ -493,7 +544,10 @@ def GPMain(pkl_file,randomSeeds):
         start_gen = 1
     # print('the size of population', len(pop))
     if hof is None:
-        hof = tools.HallOfFame(100)
+        hof = tools.HallOfFame(100, similar=same_candidate)
+    manifest_path = Path(opt.result_file).parent / "split_manifest.json"
+    manifest_path.parent.mkdir(parents=True, exist_ok=True)
+    manifest_path.write_text(json.dumps(DATA_SPLIT, indent=2), encoding="utf-8")
     metrics_stem = Path(opt.log_file).stem
     metrics_dir = Path(opt.metrics_dir)
     metrics_csv_path = str(metrics_dir / f"{metrics_stem}_fitness_metrics.csv")
@@ -625,12 +679,19 @@ def evalTestEnsemble(
     random_seed,
 ):
     classes = numpy.unique(numpy.concatenate((trainLabel, testL)))
-    tasks = []
-    for ensemble_index, individual in enumerate(individuals[:opt.ensemble_size]):
-        sample_indices, classifier_seed = uniform_ensemble_assignment(
-            trainLabel, random_seed, ensemble_index)
-        classifier_idx = individual[len(individual) - 1].value
-        tasks.append((ensemble_index, individual, sample_indices, classifier_idx, classifier_seed))
+    tasks = bound_ensemble_tasks(individuals, trainLabel, opt.ensemble_size)
+    source_indices = numpy.asarray(DATA_SPLIT["training_source_indices"])
+    members = []
+    for slot, individual, indices, classifier_idx, classifier_seed in tasks:
+        members.append({
+            "slot": slot, "gp": str(individual), "fitness": individual.fitness.values[0],
+            "generation": individual.evaluated_generation, "classifier_idx": classifier_idx,
+            "classifier_seed": classifier_seed, "training_pool_indices": indices.tolist(),
+            "training_source_indices": source_indices[indices].tolist(),
+            "class_counts": numpy.bincount(trainLabel[indices]).tolist(),
+        })
+    (Path(opt.result_file).parent / "ensemble_members.json").write_text(
+        json.dumps(members, indent=2), encoding="utf-8")
     ensemble_scores, valid_ensemble_size = collect_ensemble_scores(
         tasks, classes, len(testL), opt.num_processes, initialize_ensemble_worker)
     final_predictions = classes[numpy.argmax(ensemble_scores, axis=1)]
@@ -675,14 +736,15 @@ if __name__ == "__main__":
         Path(output_path).parent.mkdir(parents=True, exist_ok=True)
     sys.stdout = Logger(opt.log_file, sys.stdout)
     print(f"SamplingExperiment: {json.dumps(SAMPLING_CONFIG.signature(), sort_keys=True)}")
-    print("FitnessMode: fixed_macro_recall")
+    print("FitnessMode: fixed_validation_macro_top1")
+    print(f"ValidationSplit: {opt.validation_per_class}/class, seed={opt.validation_seed}, sha256={DATA_SPLIT['validation_sha256']}")
     beginTime = time.perf_counter()
     pop, hof, difficulty_table = GPMain(opt.pkl_file,opt.randomSeeds)
     endTime = time.perf_counter()
     trainTime = endTime - beginTime
 
     print(f'HistoricalHallOfFameSize: {len(hof)}')
-    print('FinalSamplingMode: shared_uniform_balanced_per_slot')
+    print('FinalSamplingMode: bound_candidate_subset_and_seed')
     final_predictions, final_report, top1_accuracy, top5_accuracy, accuracy_group1, accuracy_group2, accuracy_group3, Macro_Recall, macro_f1, ensemble_size = evalTestEnsemble(
         toolbox,
         list(hof),

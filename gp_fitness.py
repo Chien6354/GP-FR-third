@@ -91,6 +91,26 @@ def adaptive_class_weights(class_recalls, class_count):
     return mean_error / error_sum
 
 
+def evaluate_features_holdout(train_features, train_labels, validation_features,
+                              validation_labels, classifier_idx, seed):
+    """Fit on the full candidate subset; score an independent, fixed holdout."""
+    train_labels = np.asarray(train_labels)
+    validation_labels = np.asarray(validation_labels)
+    classes = np.unique(train_labels)
+    if not np.array_equal(classes, np.unique(validation_labels)):
+        raise ValueError("Training and validation must contain the same classes")
+    scaler = preprocessing.MinMaxScaler()
+    train_norm = scaler.fit_transform(train_features)
+    validation_norm = scaler.transform(validation_features)
+    classifier = make_classifier(classifier_idx, seed)
+    classifier.fit(train_norm, train_labels)
+    predictions = classifier.predict(validation_norm)
+    seen = np.asarray([np.sum(validation_labels == c) for c in classes], dtype=np.int64)
+    errors = np.asarray([np.sum((validation_labels == c) & (predictions != c))
+                         for c in classes], dtype=np.int64)
+    return 1.0 - errors / seen, errors, seen
+
+
 def adaptive_weighted_fitness(class_recalls, class_weights):
     class_recalls = np.asarray(class_recalls, dtype=float)
     class_weights = np.asarray(class_weights, dtype=float)

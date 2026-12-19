@@ -11,6 +11,8 @@ from difficulty_sampling import build_generation_difficulty
 from gp_fitness import adaptive_weighted_fitness
 from evolution_metrics import save_metrics_artifacts
 from experiment_sampling import SamplingConfig, sample_experiment_indices, sampling_diagnostics, class_quotas, accumulate_class_errors, half_class_error, expand_random_subset
+from candidate_archive import bind_training_subset, same_candidate
+from fixed_validation import CHECKPOINT_VERSION
 
 
 def save_checkpoint(payload, path):
@@ -95,7 +97,7 @@ def eaSimple(
     h_class_errors=None,
 ):
     if halloffame is None:
-        halloffame = tools.HallOfFame(100)
+        halloffame = tools.HallOfFame(100, similar=same_candidate)
     if sample_labels is None:
         raise ValueError("sample_labels are required for balanced GP evaluation")
     if metrics_history is None:
@@ -112,7 +114,7 @@ def eaSimple(
         if len(h_active_subsets) != len(population):
             raise ValueError("H checkpoint population/subset counts differ")
     if sampling_config.group == "F" and start_gen > 1 and (class_error_totals is None or class_seen_totals is None):
-        raise ValueError("F requires cumulative OOF counts; start in a new output directory")
+        raise ValueError("F requires cumulative validation counts; start in a new output directory")
     class_error_totals = numpy.zeros(class_count, dtype=numpy.int64) if class_error_totals is None else numpy.asarray(class_error_totals, dtype=numpy.int64).copy()
     class_seen_totals = numpy.zeros(class_count, dtype=numpy.int64) if class_seen_totals is None else numpy.asarray(class_seen_totals, dtype=numpy.int64).copy()
     if sampling_config.group not in "FH" and class_difficulty_ema is None:
@@ -185,8 +187,8 @@ def eaSimple(
                 slot_quotas.append(current_quotas)
                 slot_additions.append(numpy.zeros(class_count, dtype=int) if old_quotas is None else current_quotas - old_quotas)
             numpy.add.at(selected_counts, sample_indices, 1)
-            cv_seed = int(local_seeds[2])
-            evaluation_tasks.append((individual, sample_indices, cv_seed))
+            classifier_seed = int(local_seeds[2])
+            evaluation_tasks.append((individual, sample_indices, classifier_seed))
 
         if sampling_config.group == "H":
             quotas = slot_quotas[0]
@@ -245,7 +247,7 @@ def eaSimple(
                 h_class_errors = None
         # Fixed macro recall in every group; sampling is the only treatment.
         class_weights = numpy.full(class_count, 1.0 / class_count)
-        for individual, result in zip(population, evaluation_results):
+        for individual, result, task in zip(population, evaluation_results, evaluation_tasks):
             if result["valid"]:
                 fitness = adaptive_weighted_fitness(
                     result["class_recalls"], class_weights
@@ -254,6 +256,8 @@ def eaSimple(
                 fitness = 0.0
             result["fitness"] = (fitness,)
             individual.fitness.values = result["fitness"]
+            if result["valid"]:
+                bind_training_subset(individual, task[1], task[2], gen)
 
         current_fitnesses = numpy.asarray(
             [individual.fitness.values[0] for individual in population],
@@ -270,14 +274,20 @@ def eaSimple(
             )
             current_best_recalls = evaluation_results[current_best_index]["class_recalls"]
         else:
-            current_best_recalls = numpy.zeros(class_count, dtype=float)
+            raise RuntimeError(f"Generation {gen}: no valid candidates; inspect evaluation errors")
 
         # This table contains this generation only. It replaces, rather than
         # accumulates with, the table used to sample the current generation.
         difficulty_table = build_generation_difficulty(
             evaluation_results, sample_labels
         )
-        halloffame.update(population)
+        if sampling_config.group in "FGH":
+            # Class-quota samplers have no per-training-image OOF observations.
+            # Expose their actual class-level validation signal in diagnostics.
+            positions = numpy.searchsorted(numpy.unique(sample_labels), sample_labels)
+            difficulty_table["difficulty"] = (1 - mean_class_recalls)[positions]
+            difficulty_table["source"] = "fixed_validation_class_error"
+        halloffame.update([population[index] for index in valid_indices])
         best_ind_gen.append(toolbox.clone(halloffame[0]))
 
         observed = difficulty_table["evaluated_count"] > 0
@@ -292,15 +302,15 @@ def eaSimple(
             f"valid individuals={len(valid_class_recalls)}/{len(population)}"
         )
         print(
-            f"Generation {gen}: mean class OOF recalls="
+            f"Generation {gen}: mean class validation recalls="
             f"{numpy.round(mean_class_recalls, 6).tolist()}"
         )
         print(
-            f"Generation {gen}: mean class OOF errors="
+            f"Generation {gen}: mean class validation errors="
             f"{numpy.round(1.0 - mean_class_recalls, 6).tolist()}"
         )
         print(
-            f"Generation {gen}: current best class OOF recalls="
+            f"Generation {gen}: current best class validation recalls="
             f"{numpy.round(current_best_recalls, 6).tolist()}"
         )
         print(
@@ -345,7 +355,7 @@ def eaSimple(
         })
 
         checkpoint_data = {
-            "checkpoint_version": 5,
+            "checkpoint_version": CHECKPOINT_VERSION,
             "experiment_signature": getattr(toolbox, "experiment_signature", None),
             "sampling_history": sampling_history,
             "class_difficulty_ema": class_difficulty_ema,

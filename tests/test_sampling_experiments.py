@@ -194,7 +194,7 @@ class EvolutionIntegrationTests(unittest.TestCase):
                 checkpoint = self.run_evolution(path, group)
                 self.assertEqual(len(checkpoint["sampling_history"]), 4)
                 np.testing.assert_allclose(checkpoint["class_weights"], np.full(10, .1))
-                self.assertEqual(checkpoint["checkpoint_version"], 5)
+                self.assertEqual(checkpoint["checkpoint_version"], 6)
                 self.assertEqual(checkpoint["sampling_history"][1]["difficulty_source_generation"], 1)
                 resumed = self.run_evolution(path, group, 5, checkpoint)
                 self.assertEqual(len(resumed["metrics_history"]), 4)

@@ -35,7 +35,7 @@ class SamplingConfig:
 
     @property
     def random_initial_generations(self):
-        # F/G need a first OOF error estimate; H also needs a starting subset.
+        # F/G need a first validation error estimate; H also needs a starting subset.
         return max(1, self.warmup) if self.group in "FGH" else self.warmup
 
     def signature(self):
@@ -50,7 +50,7 @@ class SamplingConfig:
         if self.group == "H":
             result["quota_rule"] = "random_slot_subset_growth_v1"
             result["query_ratio"] = 0.1
-            result["class_error_source"] = "previous_generation_oof"
+            result["class_error_source"] = "previous_generation_fixed_validation"
         if self.group in "FGH" and self.warmup == 0:
             result["initial_random_generations"] = 1
             result["strategy_start_generation"] = 2
@@ -117,11 +117,24 @@ def class_quotas(labels, generation, config, class_difficulty=None):
 
 
 def accumulate_class_errors(labels, evaluation_results, errors, seen):
-    """Count valid OOF prediction events, including repeat observations of images."""
+    """Accumulate fixed-holdout prediction counts, not changing subset sizes.
+
+    The OOF fallback supports standalone legacy diagnostic callers; the production
+    holdout evaluator always supplies class_error_counts and class_seen_counts.
+    """
     labels = np.asarray(labels)
     classes = np.unique(labels)
     for result in evaluation_results:
         if not result.get("valid", False):
+            continue
+        if "class_error_counts" in result:
+            wrong = np.asarray(result["class_error_counts"], dtype=np.int64)
+            total = np.asarray(result["class_seen_counts"], dtype=np.int64)
+            if (wrong.shape != errors.shape or total.shape != seen.shape
+                    or np.any(wrong < 0) or np.any(total <= 0) or np.any(wrong > total)):
+                raise ValueError("Invalid fixed-validation class prediction counts")
+            errors += wrong
+            seen += total
             continue
         indices = np.asarray(result["sample_indices"], dtype=int)
         wrong = np.asarray(result["errors"], dtype=int)

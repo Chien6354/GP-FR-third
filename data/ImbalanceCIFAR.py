@@ -7,6 +7,7 @@ import torchvision.transforms as transforms
 import numpy as np
 import json
 from PIL import Image
+from fixed_validation import select_validation_indices
 
 
 
@@ -14,14 +15,22 @@ class IMBALANCECIFAR10(torchvision.datasets.CIFAR10):
     cls_num = 10
     dataset_name = 'CIFAR-10-LT'
 
-    def __init__(self, phase, imbalance_ratio, root, imb_type='exp'):
+    def __init__(self, phase, imbalance_ratio, root, imb_type='exp',
+                 validation_per_class=0, validation_seed=0):
         train = True if phase == "train" else False
         np.random.seed(0)
         super(IMBALANCECIFAR10, self).__init__(root, train, transform=None, target_transform=None, download=True)
         self.train = train
         if self.train:
+            full_data = self.data
+            full_labels = np.asarray(self.targets, dtype=np.int64)
             self.img_num_per_cls = self.get_img_num_per_cls(self.cls_num, imb_type, imbalance_ratio)
             self.gen_imbalanced_data(self.img_num_per_cls)
+            if validation_per_class:
+                self.validation_indices = select_validation_indices(
+                    full_labels, self.source_indices, validation_per_class, validation_seed)
+                self.validation_data = full_data[self.validation_indices].copy()
+                self.validation_labels = full_labels[self.validation_indices].copy()
             self.transform = transforms.Compose([
                 transforms.ToTensor(),
                 transforms.Normalize(
@@ -75,6 +84,7 @@ class IMBALANCECIFAR10(torchvision.datasets.CIFAR10):
     def gen_imbalanced_data(self, img_num_per_cls):
         new_data = []
         new_targets = []
+        source_indices = []
         targets_np = np.array(self.targets, dtype=np.int64)
         classes = np.unique(targets_np)
 
@@ -84,11 +94,13 @@ class IMBALANCECIFAR10(torchvision.datasets.CIFAR10):
             idx = np.where(targets_np == the_class)[0]
             np.random.shuffle(idx)
             selec_idx = idx[:the_img_num]
+            source_indices.extend(selec_idx)
             new_data.append(self.data[selec_idx, ...])
             new_targets.extend([the_class, ] * the_img_num)
         new_data = np.vstack(new_data)
         self.data = new_data
         self.targets = new_targets
+        self.source_indices = np.asarray(source_indices, dtype=np.int64)
 
     def __getitem__(self, index):
         img, label = self.data[index], self.labels[index]

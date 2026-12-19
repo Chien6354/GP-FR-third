@@ -26,6 +26,7 @@ sampling_experiments/
 /sampling_experiments_*/
 /quota_experiments/
 /quota_experiments_*/
+/fixed_validation_experiments*/
 /outputs*/
 /GP-FR-JRW/
 /cnn_sampling_experiment/

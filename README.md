@@ -12,7 +12,54 @@ These are multiclass GP adaptations, not exact reproductions of
 [SPL](https://proceedings.neurips.cc/paper/2010/file/e57c6b956a6521b28495f2886ca0977a-Paper.pdf).
 B retains the old tournament mechanism but uses the shared error-rate difficulty.
 
+## Fixed validation and bound final training (current protocol)
+
+The current protocol uses CIFAR-10's original training split to create two disjoint
+parts: the unchanged 868-image long-tailed candidate pool and a fixed, balanced
+validation set (50 images/class, 500 total, split seed 0). Validation is sampled
+only from original training images outside the candidate pool, never from test
+images. All groups and GP seeds share the same validation images. Configure the
+original root with `--data_root`; it must contain `cifar-10-batches-py/`.
+
+Each GP candidate fits its scaler and classifier on its entire sampled subset.
+Fitness and historical Hall-of-Fame ranking use mean per-class Top-1 accuracy on
+the fixed validation set (equivalent to overall Top-1 on this balanced set).
+F/G/H class difficulty also comes from this validation set. F accumulates validation
+errors/prediction counts; G updates previous/current error half-and-half; H uses
+the preceding generation's mean validation error. Their quota/growth rules remain
+unchanged. B/C/D retain auxiliary OOF predictions only for training-image difficulty;
+OOF does not determine archive scores. A/E/F/G/H do not run auxiliary fivefold CV.
+
+Archive identity includes the GP tree, exact ordered training indices and classifier
+seed. Every valid member stores its training indices, seed and evaluation generation.
+Final classifiers refit on each member's exact saved subset using the saved seed.
+There is no common 200-image resampling or full-pool replacement. Validation images
+are never added to classifier fitting. Repeated evolutionary selection can still
+overfit validation; final test images remain untouched until final reporting.
+
+Checkpoint format is version 6. Old OOF checkpoints/results are incompatible and
+must not be resumed or mixed into these comparisons. Default output root is now
+`fixed_validation_experiments`. The new launcher runs A/F/G/H with five seeds each,
+50 generations, no warmup (F/G/H still initialize generation 1 with 20/class):
+
+```powershell
+.\run\run_AFGH_fixed_validation_cifar10.bat --data_root "D:\科研\CIFAR-10"
+```
+
+On a server, supply its own CIFAR-10 directory, or put the data under
+`data/CIFAR-10/cifar-10-batches-py/` and omit `--data_root`. Do not reuse previous
+F/G/H results as this protocol's baseline; rerun A with the same holdout protocol.
+
+Each run saves `split_manifest.json` (source indices, class counts and data hashes)
+and `ensemble_members.json` (GP, exact pool/source training IDs, class counts,
+generation, classifier seed and validation fitness). Checkpoints preserve the same
+bindings for resumption. Process count does not affect the protocol signature.
+The root runner rejects incompatible completed results rather than silently skipping
+them. Currently this external-holdout protocol supports CIFAR-10 only.
+
 ## Shared controls
+
+The following fixed-20/class sampling controls describe A-D; F/G/H use variable counts as detailed below.
 
 Population 100; 50 generations and 10 evaluation processes by default; every individual is reevaluated each generation.
 Each subset contains exactly 20 unique images from each of 10 classes. Generations 1-10
@@ -23,13 +70,12 @@ A class with only 20 original images always supplies all of them.
 Difficulty is the previous generation's OOF error rate, without min-max stretching or
 historical accumulation. Unobserved images receive their observed class mean; wholly
 unobserved classes receive zero. Confusion is still recorded but unused in sampling.
-Fitness is fixed macro recall from stratified 5-fold OOF predictions in all groups.
+Fitness is fixed-validation macro Top-1 in all groups; auxiliary OOF only serves B/C/D image difficulty.
 
-Sampling/exploration/CV/genetic RNG streams are separated. A paired seed provides identical
+Sampling/exploration/classifier/genetic RNG streams are separated. A paired seed provides identical
 initialization and warmup, and sampler-dependent RNG consumption does not shift CV seeds
-or uniform exploration images. Final Hall-of-Fame members (up to 100) train on uniform
-balanced subsets. Assignments depend only on run seed and member slot, remain shared
-across groups, and do not change when a different member fails.
+or uniform exploration images. Final Hall-of-Fame members (up to 100) refit on
+their own archived training subsets and classifier seeds.
 
 Final evaluation also uses `--num_processes` (default 10), with at most one worker
 per ensemble member. Workers load the dataset once and process members independently.
@@ -86,7 +132,7 @@ options as the matrix runner. It selects only its own group, including when laun
 from another working directory. For example:
 
 ```powershell
-.\run\C_spe.bat --datasets SVHN EuroSAT --seeds 1 2 3 --skip_completed
+.\run\C_spe.bat --datasets cifar10 --seeds 1 2 3 --skip_completed --output_root fixed_validation_C
 .\run\D_spl.bat --dry_run --seeds 1
 ```
 
@@ -97,10 +143,10 @@ The runner exits with code 130. Checkpoints are replaced atomically, so interrup
 during a save keeps the preceding complete generation. Rerun the same command to resume;
 the unfinished generation is repeated. Override the default with `--num_processes 4`.
 
-Formal experiment, two datasets and 30 seeds:
+Formal experiment, CIFAR-10 and 30 seeds:
 
 ```powershell
-python run_sampling_experiments.py --datasets SVHN EuroSAT --seeds 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 --skip_completed
+python run_sampling_experiments.py --datasets cifar10 --seeds 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 --skip_completed
 ```
 
 Single group:
@@ -112,7 +158,7 @@ python main.py --dataset cifar10 --sampling_group C --randomSeeds 1 --generation
 Sensitivity runs must use a different output root:
 
 ```powershell
-python run_sampling_experiments.py --warmup_generations 5 --output_root sampling_experiments_w5
+python run_sampling_experiments.py --warmup_generations 5 --output_root fixed_validation_experiments_w5
 ```
 
 run.bat [generation_count] launches the default four-group pilot. The matrix runner
@@ -122,9 +168,9 @@ project directory; the matrix runner sets its child working directory automatica
 
 ## Outputs and resume
 
-Each run lives under sampling_experiments/<dataset>/<A|B|C|D>/seed_<seed>/:
+Each run lives under fixed_validation_experiments/<dataset>/<A|B|C|D>/seed_<seed>/:
 
-- checkpoint.pkl: version-5 checkpoint, RNG states and experiment signature.
+- checkpoint.pkl: version-6 checkpoint, RNG states and experiment signature.
 - run.log: training and evaluation output.
 - result.json: final metrics, per-class recall, actual ensemble size and signature.
 - metrics/run_fitness_metrics.csv and .png: class recall and fitness histories.
@@ -155,40 +201,40 @@ Old, corrupt or mismatched checkpoints fail explicitly. Total generation
 budget is part of the signature because it controls the SPE schedule; changing it requires
 a new output root. Use separate roots for all sensitivity experiments.
 
-The original Hall-of-Fame policy is retained: historical scores depend on sampled subsets;
-the archive is not rescored on a common validation set. This is a shared limitation.
+Hall-of-Fame members are ranked on the same fixed balanced validation set and
+retain the training subset and classifier seed that produced their score.
 Inspect actual ensemble sizes and failed evaluations alongside performance. Select
 hyperparameters on development data, not the final test set.
 
 ## Follow-up: class quotas and random-exploration ablation
 
-The original A-D definitions and checkpoint signatures remain compatible. E keeps
+Sampling rules for A-D remain unchanged; old checkpoint signatures are incompatible. E keeps
 200 images per individual; F/G use variable totals. All retain fixed Macro Recall fitness:
 
 - E: after the same warmup, mix equal class probability with probability proportional
   to sqrt(original class count). This is a static, mildly nonuniform quota control.
-- F v3: after warmup, use cumulative OOF errors / cumulative OOF predictions for
+- F v3: after warmup, use cumulative validation errors / cumulative validation predictions for
   each class. No EMA and no uniform mixture.
-  Images within each class are uniform, not hard-mined. This is an
-  operational training-performance proxy, not a claim to measure intrinsic difficulty
-  or a reproduction of CDB-S's independent balanced validation protocol.
+  Images within each class are uniform, not hard-mined. This is a
+  model-dependent class difficulty estimate on an independent balanced holdout,
+  following the validation principle in CDB-S (not an exact reproduction of its sampler).
 
 `--quota_strength 0.3` and `--tail_floor 20` apply to E only. F ignores these
 settings and the legacy `--quota_ema` option; none is a tuning parameter of F/G.
-F records all valid OOF prediction events from generation 1 onward, including
+F records all valid fixed-validation prediction events from generation 1 onward, including
 repeated observations of images. Generation g uses counts through g-1, never test
 labels/results. For F/G, let M be the largest ORIGINAL class count, shared by all
 classes and fixed throughout the run. Each class independently receives
 `min(available_images, max(5, ceil(M * class_error_rate)))` images. Do not normalize
 by the sum of error rates, redistribute unused slots, or require a total of 200.
 If M=200, errors 0.2/0.5/0.8 request 40/100/160 images before capacity caps.
-Zero errors (or no observations) request the five-image CV minimum. All classes
+Zero errors (or no observations) request the retained five-image minimum. All classes
 with insufficient images are capped; a harder class can therefore have fewer
 actual images than an easier class with more available data. Larger training sets
 can cost more compute; there is no new tunable total or scale parameter.
 E alone retains its bounded 200-image allocation and tail floor of 20. The original
 ten-generation uniform warmup (20/class) remains for F/G.
-Final classifier training stays uniform 20/class to isolate evolution-time sampling.
+Final classifier training uses each member's exact archived subset and seed.
 
 ```powershell
 .\run\A_quota_baseline.bat
@@ -214,8 +260,8 @@ sampling CSV; NPZ files also contain `class_quotas`. F checkpoints retain exact
 cumulative error/seen totals. CSV fields `allocation_cumulative_error_rate`,
 `allocation_error_total`, and `allocation_seen_total` describe the state BEFORE
 sampling that generation; checkpoint counts include the completed generation.
-Changing quota settings requires a new output root. The original historical-score
-Hall-of-Fame selection limitation is retained and shared, not silently changed.
+Changing quota settings requires a new output root. Historical candidates are now
+ranked using the same fixed balanced validation set.
 
 ### Fixed half/half variant of F (group G)
 
@@ -223,10 +269,10 @@ Run `.\run\F_half.bat` for an independent variant. It uses group G and writes to
 `quota_experiments_F_half_variable/cifar10/G/`, preserving all previous runs.
 The defaults remain CIFAR-10, seeds 1-5, 10 processes and ten uniform warmup generations.
 
-For each valid generation, compute its class OOF error, then update the saved signal
+For each valid generation, compute its class validation error, then update the saved signal
 as `(previous_saved_error + current_generation_error) / 2`. Initialize from the first
-valid generation without halving against zero. A wholly invalid generation does not
-update the signal. "Previous" means the recursively saved signal, not the raw error
+valid generation without halving against zero. A wholly invalid generation stops
+with an error. "Previous" means the recursively saved signal, not the raw error
 of only the last generation and not the pooled historical error used by F.
 For example: 0.60, then 0.70 gives 0.65; a following 0.90 gives 0.775.
 The update starts during warmup; generation 11 uses the saved signal through 10.
@@ -246,7 +292,7 @@ saves to `quota_experiments_F_no_warmup/`, `quota_experiments_G_no_warmup/`, and
 `quota_experiments_H_no_warmup/`. Existing warmup-10 scripts/results are preserved.
 
 For F/G/H, zero warmup means ONE required initialization generation: generation 1
-randomly draws 20/class (200 images), evaluates OOF errors and saves H's slot
+randomly draws 20/class (200 images), evaluates fixed-validation errors and saves H's slot
 subsets. Strategies start at generation 2. F/G therefore do not start from the
 five/class fallback, and H has an initial subset to expand. This same convention
 applies when invoking `main.py` or the Python runner with zero warmup. F/G/H zero-
@@ -278,7 +324,7 @@ added_c = min(remaining_c, max(1, floor(remaining_c * 0.1 * weight_c)))
 
 Empty pools add zero. If all class errors are zero, use weights of one. If the
 previous generation had no valid evaluations, skip expansion for that round.
-The error signal is the preceding generation's mean class OOF error across valid
+The error signal is the preceding generation's mean class validation error across valid
 individuals, with neither cumulative averaging nor half/half smoothing. Fixed 0.1
 is the selected paper-based query ratio and is recorded in H's signature. Growth
 happens every generation after warmup, not only when validation performance plateaus.
@@ -296,8 +342,8 @@ Checkpoints save all current slot subsets and the last-generation class error
 signal, plus RNG states. H resume rejects missing subset state. Sampling CSVs record
 `added_per_individual`, `quota_per_individual`, `total_samples_per_individual` and
 `allocation_error_previous_generation`, all describing the current sampling step.
-Fitness remains fixed Macro Recall. Final ensemble-member training still uses
-uniform 20/class so this experiment changes evolution-time sampling only.
+Fitness uses fixed-validation macro Top-1. Final ensemble-member training uses
+each member's exact archived subset and classifier seed.
 The original `run_followup.bat` does not automatically launch this new group.
 
 ### Random-exploration ablation
@@ -311,13 +357,14 @@ python compare_random_exploration.py
 ```
 
 B4 uses 4 uniform + 16 tournament samples; B0 uses 0 uniform + 20 tournament samples.
-They share uniform warmup, seeds, CV seeds, total sample count, fitness, final per-slot
-training assignments and classifiers. Run both with the same code/environment/options.
+They share uniform warmup, run/classifier seeds, total sample count, fixed validation,
+fitness definition and classifier types. Final refits retain each member's own subset.
+Run both with the same code/environment/options.
 Results go to separate roots; the comparison CSV reports Top1/head/tail/middle means,
 paired B4-B0 differences, standard deviations and win counts. Positive differences favor
 random exploration. This tests B only and cannot establish the same benefit for C/D.
-To reuse old B results for an exploratory comparison, pass
-`--baseline_root sampling_experiments`; a fresh B4 rerun is preferred for causal comparison.
+Old OOF-based B results must not be mixed with the current holdout protocol;
+rerun both B4 and B0 in fresh output directories.
 The comparison rejects incompatible configurations and missing final ensemble members.
 
 ## Tests
